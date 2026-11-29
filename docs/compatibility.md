@@ -260,6 +260,45 @@ between replays (`architecture.md`). They are part of the regression check
 rendering on the RTX 5070) the tester saw the same smoke and steam as on
 NVIDIA.
 
+It also runs under Wine on Linux (November 2026: Arch Linux, Wine 11.23,
+NVIDIA 620.73.04, the same laptop and Windows install copied over; setup in
+[`linux.md`](linux.md)), through the drop-in with PhysX High and pxvk on
+the RTX 5070. Each benchmark run makes 5.3–7.4 million launches of the same
+76 kernels as on Windows, with the same three compile failures and no other
+pxvk errors. The first run spent 3.2 s in pipeline creation (minimum 3.7
+fps); later runs use the cache. Frame rates from the game's benchmark (same
+settings, V-Sync on, so about 240 fps is the ceiling; one run each):
+
+| Under Wine | Avg fps | Min fps |
+|---|---|---|
+| wined3d, PhysX High | 126.9 | 42.3 |
+| wined3d, PhysX Off | 184.6 | 86.1 |
+| DXVK 3.2, PhysX High | 188.3 | 83.6 |
+| DXVK 3.2, PhysX Off | 238.6 | 219.3 |
+| DXVK 3.2, PhysX High, `nvidia-powerd` and `performance` profile | 208.9 | 159.9 |
+
+With Wine's own Direct3D 11 (wined3d, on OpenGL) the game's rendering
+thread and wined3d's command thread each use a full core, so the extra
+draws of PhysX effects cost more than on Windows. DXVK removes that
+bottleneck. The remaining gap was the laptop's power settings: without
+`nvidia-powerd` (NVIDIA's Dynamic Boost) and in the `balanced` platform
+profile the driver held the GPU to 50 W of its 115 W. With both set, the
+GPU ran at about 2.5 GHz and 70 W and the result matches Windows (207.4 /
+158.7). pxvk's own call costs under Wine match a native Linux build of its
+Vulkan layer on the same driver (recording a launch 1.9 against 1.5 µs; a
+submit and wait 27 µs either way).
+
+What is left between PhysX High and the 240 fps of PhysX Off is GPU time,
+not the CPU waiting for it. The thread that calls pxvk waits about 0.45 ms
+per synchronization (about 6 per frame), but that is off the frame's
+critical path: adding 100 µs to every wait (about 0.6 ms per frame) cost
+1.8% (205.1 fps). Moving pxvk's work to a compute-only queue family made
+no difference at full power (209.5 against 208.9 fps; at 50 W, 194.7
+against 188.3). With `PXVK_PROFILE`, 62% of pxvk's GPU time is in
+operations averaging under 10 µs, mostly TurbulenceFS multigrid steps (6–7
+µs, over a million launches), so per-dispatch cost rather than arithmetic
+is what would have to shrink.
+
 | Likely runtime | Games |
 |---|---|
 | 2.7.x / early 2.8 | Ghost Recon Advanced Warfighter 2, Monster Madness: Battle for Suburbia, Warmonger: Operation Downtown Destruction, Crazy Machines 2, Armageddon Riders |
