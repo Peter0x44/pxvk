@@ -299,6 +299,31 @@ operations averaging under 10 µs, mostly TurbulenceFS multigrid steps (6–7
 µs, over a million launches), so per-dispatch cost rather than arithmetic
 is what would have to shrink.
 
+PhysX on the Intel iGPU also runs under Wine (`PXVK_DEVICE=intel`, Mesa
+ANV 26.3.1, rendering on the RTX 5070 through DXVK, same power settings):
+90.8 fps average and 57.4 minimum with a warm pipeline cache (89.7 and
+44.0 on the first run, which spent 3.3 s creating pipelines), against
+108.7–116.9 on Windows, with the same three compile failures and no other
+errors. Unlike on NVIDIA, the GPU running PhysX sets the pace: pxvk waits
+about 1.7 ms per synchronization, close to 80% of the time. ANV's
+compiler, brw, produces slower code for these kernels than Intel's Windows
+compiler (`maximal-reconvergence-drivers.md`).
+
+With the iGPU also rendering (DXVK on ANV; the game's other detail
+settings are already at their lowest):
+
+| Intel iGPU only, under Wine | Avg fps | Min fps |
+|---|---|---|
+| 2560×1600, PhysX High | 40.1 | 23.5 |
+| 1920×1080, PhysX High | 54.6 | 40.5 |
+| 1280×800, PhysX High | 65.8 | 46.6 |
+| 1920×1080, PhysX Off | 105.2 | 80.0 |
+
+At 1080p PhysX adds about 8.8 ms per frame (9.5 against 18.3 ms), four
+times its 2.2 ms on the RTX 5070, and pxvk waits on the GPU about 85% of
+the time. Lower resolutions approach the 11 ms per frame (90.8 fps) that
+PhysX alone takes on the iGPU.
+
 | Likely runtime | Games |
 |---|---|
 | 2.7.x / early 2.8 | Ghost Recon Advanced Warfighter 2, Monster Madness: Battle for Suburbia, Warmonger: Operation Downtown Destruction, Crazy Machines 2, Armageddon Riders |
