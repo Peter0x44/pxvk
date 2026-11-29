@@ -106,6 +106,9 @@ struct Device::Impl {
     std::vector<double> times;
     std::vector<const char *> timed_labels;
     std::vector<bool> timed_dispatches; // which timed operations are dispatches (for `times`)
+    // Ranges of non-coherent host memory that GPU copies in the current batch
+    // write; invalidated once its fence signals (submit_and_wait).
+    std::vector<VkMappedMemoryRange> pending_invalidates;
     std::map<std::string, KernelTime> profile;
 
     // ---- buffers ------------------------------------------------------------
@@ -170,18 +173,39 @@ struct Device::Impl {
         return true;
     }
 
-    // Makes device writes to the first `bytes` of a non-coherent buffer
-    // visible to the host. Only that range: on non-coherent iGPUs this drops
-    // CPU cache lines one by one, and buffers keep their largest size.
-    void invalidate(const Buffer &b, VkDeviceSize bytes)
+    // [offset, offset + bytes) of a mapped buffer, widened to whole
+    // nonCoherentAtomSize units and kept inside the allocation. Flushes and
+    // invalidates cover only such ranges: on non-coherent iGPUs they write
+    // back and drop CPU cache lines one by one, and buffers keep their
+    // largest size.
+    VkMappedMemoryRange mapped_range(const Buffer &b, VkDeviceSize offset, VkDeviceSize bytes) const
     {
-        if (b.coherent || !b.mapped || bytes == 0) return;
         const VkDeviceSize atom = std::max<VkDeviceSize>(limits.nonCoherentAtomSize, 1);
+        const VkDeviceSize first = offset / atom * atom;
+        const VkDeviceSize end = (offset + bytes + atom - 1) / atom * atom;
         VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
         range.memory = b.memory;
-        range.size = (bytes + atom - 1) / atom * atom;
-        if (range.size >= b.size) range.size = VK_WHOLE_SIZE; // stay inside the allocation
+        range.offset = first;
+        range.size = end >= b.size ? VK_WHOLE_SIZE : end - first;
+        return range;
+    }
+
+    // Makes device writes to part of a non-coherent buffer visible to the host.
+    void invalidate(const Buffer &b, VkDeviceSize offset, VkDeviceSize bytes)
+    {
+        if (b.coherent || !b.mapped || bytes == 0) return;
+        const VkMappedMemoryRange range = mapped_range(b, offset, bytes);
         vkInvalidateMappedMemoryRanges(device, 1, &range);
+    }
+
+    // Makes host writes to part of a non-coherent buffer visible to the device,
+    // and leaves no dirty CPU cache lines that could later be written back over
+    // what the device writes there.
+    void flush(const Buffer &b, VkDeviceSize offset, VkDeviceSize bytes)
+    {
+        if (b.coherent || !b.mapped || bytes == 0) return;
+        const VkMappedMemoryRange range = mapped_range(b, offset, bytes);
+        vkFlushMappedMemoryRanges(device, 1, &range);
     }
 
     void destroy(Buffer &b)
@@ -266,6 +290,7 @@ struct Device::Impl {
         if (reset_pool) vkResetCommandPool(device, pool, 0);
         staging_head = 0;
         launch_head = 0;
+        pending_invalidates.clear();
         timed = 0;
         timed_labels.clear();
         timed_dispatches.clear();
@@ -309,6 +334,11 @@ struct Device::Impl {
         vkResetCommandPool(device, pool, 0);
         staging_head = 0;
         launch_head = 0;
+        if (!pending_invalidates.empty()) {
+            vkInvalidateMappedMemoryRanges(device, static_cast<std::uint32_t>(pending_invalidates.size()),
+                                           pending_invalidates.data());
+            pending_invalidates.clear();
+        }
         if (timing && queries && timed) {
             std::vector<std::uint64_t> values(timed * 2);
             vkGetQueryPoolResults(device, queries, 0, timed * 2, values.size() * 8, values.data(), 8,
@@ -1289,7 +1319,7 @@ bool Device::download(void *data, std::uint64_t offset, std::size_t bytes, std::
     vkCmdPipelineBarrier(d.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &b, 0,
                          nullptr, 0, nullptr);
     if (!d.submit_and_wait(error)) return false;
-    d.invalidate(d.readback, bytes);
+    d.invalidate(d.readback, 0, bytes);
     std::memcpy(data, d.readback.mapped, bytes);
     ++d.stats.downloads;
     d.stats.download_bytes += bytes;
@@ -1300,10 +1330,16 @@ HostBuffer *Device::allocate_host(std::size_t bytes, void **mapped, std::string 
 {
     Impl &d = *impl_;
     auto host = std::make_unique<HostBuffer>();
+    // Cached and coherent memory if there is any, else cached memory, else
+    // any host-visible memory, as for the readback buffer: the host reads
+    // pinned memory (PhysX's results after async copies, and pxvk's uploads
+    // from it), and reads from uncached memory are slow (ANV on Arrow Lake).
+    // GPU copies into non-coherent memory are flushed before and invalidated
+    // after (copy_to_host); copies out of it are flushed (copy_from_host).
     if (!d.create_buffer(std::max<std::size_t>(bytes, 16),
                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                         VK_MEMORY_PROPERTY_HOST_CACHED_BIT, host->buffer, error))
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, host->buffer, error,
+                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
         return nullptr;
     *mapped = host->buffer.mapped;
     return host.release();
@@ -1327,6 +1363,7 @@ bool Device::copy_from_host(HostBuffer *buffer, std::uint64_t source, std::uint6
         return false;
     }
     if (bytes == 0) return true;
+    d.flush(buffer->buffer, source, bytes);
     d.barrier();
     VkBufferCopy region{source, heap_offset, bytes};
     const bool timed = d.time_begin();
@@ -1346,6 +1383,10 @@ bool Device::copy_to_host(HostBuffer *buffer, std::uint64_t destination, std::ui
         return false;
     }
     if (bytes == 0) return true;
+    if (!buffer->buffer.coherent) {
+        d.flush(buffer->buffer, destination, bytes);
+        d.pending_invalidates.push_back(d.mapped_range(buffer->buffer, destination, bytes));
+    }
     d.barrier();
     VkBufferCopy region{heap_offset, destination, bytes};
     const bool timed = d.time_begin();

@@ -256,10 +256,18 @@ checked heap load using the binding table in the launch block.
   ANV (Arrow Lake), which offers cached or coherent host memory but never
   both, so a 1 MB readback took about 8 ms. `pxvk-warptest`'s readback check
   catches a missing invalidate (`testing.md`).
-- Pinned host memory (`cuMemHostAlloc`) is host-visible, coherent Vulkan
-  memory, cached where the driver offers that (not on ANV, Arrow Lake), so
-  asynchronous device-to-host copies are recorded GPU copies with no extra
-  memcpy. Where it is uncached, the host reads it slowly.
+- Pinned host memory (`cuMemHostAlloc`) is host-cached Vulkan memory, as
+  for the readback buffer: coherent where the driver has such a type,
+  otherwise non-coherent (ANV, Arrow Lake). Asynchronous device-to-host
+  copies into it are recorded GPU copies with no extra memcpy; in
+  non-coherent memory each destination range is flushed before the copy, so
+  no dirty CPU cache line is written back over it later, and invalidated
+  once the batch's fence signals (`Device::copy_to_host`). Both act on whole
+  `nonCoherentAtomSize` units (64 bytes on ANV), so CPU writes to the same
+  64 bytes while a copy is in flight could be lost; Arkham City's copies
+  were all 256-byte aligned. Uncached pinned memory had cost Arkham City's
+  benchmark on ANV a third of its frame rate (40 against 62 fps): PhysX
+  read about 4 GiB of results and pxvk 3 GiB of uploads through it.
 - Pipelines are created per (kernel, block size, shared-memory bucket).
 
 ## Compilation caches
