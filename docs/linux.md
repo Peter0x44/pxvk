@@ -134,6 +134,15 @@ mapped by Wine (`/tmp/pxvk.log` is fine).
   `$WINEPREFIX/drive_c/users/$USER/Documents/WB Games/Batman Arkham City GOTY/BmGame/Config/BmEngine.ini`
   (plain text; the launcher is untested under Wine). Results in
   [`compatibility.md`](compatibility.md).
+- **Batman: Arkham Origins (GOG).** A copy of the Windows install works:
+  copy the game folder into the prefix, the `game-folder` files into
+  `SinglePlayer\Binaries\Win32`, and the settings file
+  `Documents\WB Games\Batman Arkham Origins\GFXSettings.BatmanArkhamOrigins.xml`
+  (UTF-16; `HardwarePhysX` sets the PhysX level) into the prefix's
+  `Documents`. Start `BatmanOrigins.exe` there with `wine`. Use DXVK for
+  its Direct3D 11 (below): with wined3d, rendering limits it to about 127
+  fps with PhysX High instead of 209. Results in
+  [`compatibility.md`](compatibility.md).
 
 ## Notes
 
@@ -146,6 +155,18 @@ mapped by Wine (`/tmp/pxvk.log` is fine).
   `libcuda.so` (620.73.04) finds no device on an RTX 50 GPU (`cuInit`
   returns 100), and Arch's WoW64 Wine could not load a 32-bit Linux library
   anyway. Run the regression check's opcheck and replays on Windows.
-- Wine translates Direct3D 9 to OpenGL or Vulkan itself. DXVK
-  (`winetricks dxvk`) is an alternative for the game's graphics and is
-  independent of pxvk.
+- Wine translates Direct3D to OpenGL or Vulkan itself. DXVK
+  (`winetricks dxvk`, or its 32-bit `d3d11.dll` and `dxgi.dll` in the game
+  folder with `WINEDLLOVERRIDES="d3d11,dxgi=n,b"`) is an alternative for
+  the game's graphics and is independent of pxvk. On NVIDIA it reports the
+  GPU as AMD unless `DXVK_CONFIG="dxgi.hideNvidiaGpu = False"`. It is much
+  faster than wined3d in Arkham Origins.
+- On a laptop with an NVIDIA GPU, enable `nvidia-powerd`
+  (`sudo systemctl enable --now nvidia-powerd`) and choose the
+  `performance` platform profile for benchmarks. Without them the driver
+  can hold the GPU far below its power limit (50 of 115 W on the RTX 5070
+  laptop), and the GPU, not pxvk, sets the frame rate.
+- With PRIME offload, OpenGL games (and wined3d) need
+  `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia` to render
+  on the NVIDIA GPU; otherwise they use the integrated one. DXVK and pxvk
+  pick the NVIDIA GPU by themselves.
