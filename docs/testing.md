@@ -213,6 +213,18 @@ The execution mode is the whole cost; at skew 31, where the busy work
 dominates, it is 13–16%. The divergent test and every mode on the RTX 5070
 stay within a few percent of `fence`.
 
+To time parts of a kernel, give warptest PTX files instead
+(`--ptx FILE`, repeatable). They need the built-in kernels' entry `k`, its
+parameters (`pout`, `seed`, `rounds`, `skew`) and its output, a mismatch
+count and a second word per thread. `--modes fence,maximal` and
+`--skews 0,31` restrict the runs. Copying `kScan` from
+`tools/warptest/main.cpp` to a file and deleting or changing one part at a
+time shows where a driver spends its time:
+
+```
+build\x86\pxvk-warptest.exe --device intel --ptx scan.ptx --ptx nosum.ptx --modes fence --skews 0
+```
+
 ## 3. Applications: `tools/bench.py`
 
 `pxvk-harness.dll` makes GLUT samples deterministic (virtual 20 ms frames),

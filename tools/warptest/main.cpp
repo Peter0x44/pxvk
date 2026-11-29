@@ -1,6 +1,12 @@
 // pxvk-warptest: does the GPU keep a warp's lanes in step without barriers?
 //
 //   pxvk-warptest [--device N] [--blocks N] [--block N] [--rounds N] [--runs N]
+//                 [--ptx FILE]... [--modes a,b,...] [--skews a,b,...]
+//
+// --ptx runs kernels from PTX files instead of the built-in ones (entry `k`
+// with the parameters pout, seed, rounds, skew, storing a mismatch count and
+// a second word per thread, as the built-in kernels do), e.g. to time parts
+// of a kernel separately. --modes and --skews restrict the runs.
 //
 // Warp-synchronous PTX (PhysX, APEX) exchanges values between the lanes of a
 // warp through volatile shared memory without barriers, relying on lockstep
@@ -29,10 +35,13 @@
 #include "compiler.h"
 #include "device.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -248,9 +257,43 @@ int main(int argc, char **argv)
     std::string selector;
     std::uint32_t blocks = 512, block = 256, rounds = 256, runs = 20;
     std::vector<std::uint32_t> skews = {0, 3, 31};
+    std::vector<std::string> ptx_names, ptx_sources, only_modes;
+    auto split = [](const std::string &list) {
+        std::vector<std::string> items;
+        std::stringstream in(list);
+        for (std::string item; std::getline(in, item, ',');)
+            if (!item.empty()) items.push_back(item);
+        return items;
+    };
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         auto next = [&]() { return static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10)); };
+        if (arg == "--ptx" && i + 1 < argc) {
+            const std::string path = argv[++i];
+            std::ifstream file(path, std::ios::binary);
+            if (!file) {
+                std::fprintf(stderr, "cannot read %s\n", path.c_str());
+                return 2;
+            }
+            std::stringstream text;
+            text << file.rdbuf();
+            const std::size_t slash = path.find_last_of("/\\");
+            std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+            name = name.substr(0, name.rfind('.'));
+            ptx_names.push_back(name);
+            ptx_sources.push_back(text.str());
+            continue;
+        }
+        if (arg == "--modes" && i + 1 < argc) {
+            only_modes = split(argv[++i]);
+            continue;
+        }
+        if (arg == "--skews" && i + 1 < argc) {
+            skews.clear();
+            for (const std::string &item : split(argv[++i]))
+                skews.push_back(static_cast<std::uint32_t>(std::strtoul(item.c_str(), nullptr, 10)));
+            continue;
+        }
         if (arg == "--device" && i + 1 < argc) selector = argv[++i];
         else if (arg == "--blocks" && i + 1 < argc) blocks = next();
         else if (arg == "--block" && i + 1 < argc) block = next();
@@ -313,8 +356,15 @@ int main(int argc, char **argv)
                     static_cast<unsigned long long>(stale), static_cast<unsigned long long>(checked));
         if (stale != 0) any = true;
     }
-    for (const Test &test : kTests) {
+    std::vector<Test> tests(std::begin(kTests), std::end(kTests));
+    if (!ptx_names.empty()) {
+        tests.clear();
+        for (std::size_t i = 0; i < ptx_names.size(); ++i) tests.push_back({ptx_names[i].c_str(), ptx_sources[i].c_str()});
+    }
+    for (const Test &test : tests) {
         for (const Mode &mode : kModes) {
+            if (!only_modes.empty() && std::find(only_modes.begin(), only_modes.end(), mode.name) == only_modes.end())
+                continue;
             using W = pxvk::ptx::CompileOptions::WarpSync;
             const bool needs_extension =
                 mode.sync == W::maximal || mode.sync == W::mode_only || mode.sync == W::no_merge_barriers;
