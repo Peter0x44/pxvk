@@ -355,6 +355,37 @@ int main(int argc, char **argv)
         std::printf("readback  %u rounds of GPU fill and download: %llu stale words in %llu\n", kRounds,
                     static_cast<unsigned long long>(stale), static_cast<unsigned long long>(checked));
         if (stale != 0) any = true;
+
+        // The same through pinned host memory (cuMemHostAlloc): a GPU copy
+        // into it, then the host reads it after synchronizing. In
+        // non-coherent memory that needs a flush before the copy and an
+        // invalidate after it (Device::copy_to_host). Offsets alternate
+        // between 0 and an odd 4-byte boundary so the ranges are not
+        // cache-line aligned.
+        void *mapped = nullptr;
+        pxvk::vk::HostBuffer *pinned = device.allocate_host(bytes + 64, &mapped, error);
+        if (!pinned) {
+            std::printf("pinned check failed: %s\n", error.c_str());
+            return 2;
+        }
+        stale = checked = 0;
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            const std::size_t count = round % 2 ? words.size() : words.size() / 3 + 1;
+            const std::size_t offset = round % 2 ? 0 : 36;
+            const std::uint32_t value = 0x5a5a0000u + round * 0x01010101u;
+            if (!device.fill32(0, value, count, error) || !device.copy_to_host(pinned, offset, 0, count * 4, error) ||
+                !device.synchronize(error)) {
+                std::printf("pinned check failed: %s\n", error.c_str());
+                return 2;
+            }
+            const auto *host = reinterpret_cast<const std::uint32_t *>(static_cast<const char *>(mapped) + offset);
+            for (std::size_t i = 0; i < count; ++i) stale += host[i] != value;
+            checked += count;
+        }
+        device.free_host(pinned);
+        std::printf("pinned    %u rounds of GPU fill and copy to pinned memory: %llu stale words in %llu\n", kRounds,
+                    static_cast<unsigned long long>(stale), static_cast<unsigned long long>(checked));
+        if (stale != 0) any = true;
     }
     std::vector<Test> tests(std::begin(kTests), std::end(kTests));
     if (!ptx_names.empty()) {

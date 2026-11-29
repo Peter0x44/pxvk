@@ -179,7 +179,11 @@ come from a stale CPU cache: readback memory that is cached but not
 coherent must be invalidated before each read. The kernel results cannot
 show this, since a stale copy of 0 mismatches looks like a fresh one. On
 ANV (Mesa 26.3.1, Arrow Lake, November 2026), reading such memory without
-the invalidate left about 90% of words stale.
+the invalidate left about 90% of words stale. The same check then runs
+through pinned host memory (a GPU copy into it, read by the host after
+synchronizing, at offsets that are not cache-line aligned), which in
+non-coherent memory needs a flush before the copy and an invalidate after
+it; without both, about 90% of words were stale on ANV.
 
 The defaults are 512 blocks of 256 threads, 256 rounds and 20 launches,
 about 671 million checks per case. The exit code is 1 if the readback
