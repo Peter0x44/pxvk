@@ -644,6 +644,50 @@ private:
         return b_.value(SpvOpLoad, f32, {result});
     }
 
+    // 1/x, sqrt(x) or 1/sqrt(x) as the hardware computes it. Without .ftz and
+    // where denormals would be flushed, operands outside the normal range (and
+    // reciprocals that would be) are scaled by a power of two first.
+    std::uint32_t estimate(GLSLstd450 code, std::uint32_t x, bool keep)
+    {
+        const std::uint32_t f32 = b_.t_f32(), u32 = b_.t_u32(), boolean = b_.t_bool();
+        auto apply = [&](std::uint32_t v) {
+            return code == GLSLstd450Bad ? b_.value(SpvOpFDiv, f32, {b_.f32_bits(0x3f800000u), v})
+                                         : b_.ext(f32, code, {v});
+        };
+        if (!keep) return apply(x);
+        const std::uint32_t m = magnitude(x);
+        const std::uint32_t denormal = b_.value(SpvOpULessThan, boolean,
+            {b_.value(SpvOpISub, u32, {m, b_.u32(1)}), b_.u32(0x007fffffu)});
+        // 1/x is denormal from 2^126 on.
+        std::uint32_t huge = b_.boolean(false);
+        if (code == GLSLstd450Bad)
+            huge = b_.value(SpvOpLogicalAnd, boolean,
+                {b_.value(SpvOpUGreaterThanEqual, boolean, {m, b_.u32(0x7e800000u)}),
+                 b_.value(SpvOpULessThan, boolean, {m, b_.u32(0x7f800000u)})});
+        const std::uint32_t result = b_.local_variable(b_.t_ptr(SpvStorageClassFunction, f32));
+        const std::uint32_t then_label = b_.id(), else_label = b_.id(), merge = b_.id();
+        const std::uint32_t outside = b_.value(SpvOpLogicalOr, boolean, {denormal, huge});
+        b_.op(SpvOpSelectionMerge, {merge, SpvSelectionControlMaskNone});
+        b_.branch_conditional(outside, then_label, else_label);
+        b_.label(then_label);
+        const std::uint32_t f64 = t_f64();
+        // x * 2^up is normal; the result is then 2^-up or 2^(-up/2) off.
+        const std::uint32_t up = b_.value(SpvOpSelect, f64, {denormal, f64_power(24), f64_power(-4)});
+        const std::uint32_t back =
+            code == GLSLstd450Bad ? up
+            : b_.value(SpvOpSelect, f64, {denormal, f64_power(code == GLSLstd450Sqrt ? -12 : 12),
+                                          f64_power(code == GLSLstd450Sqrt ? 2 : -2)});
+        const std::uint32_t scaled =
+            b_.value(SpvOpFConvert, f32, {wide_op(SpvOpFMul, widen(x), up)});
+        b_.op(SpvOpStore, {result, narrow(wide_op(SpvOpFMul, widen(apply(scaled)), back))});
+        b_.branch(merge);
+        b_.label(else_label);
+        b_.op(SpvOpStore, {result, apply(x)});
+        b_.branch(merge);
+        b_.label(merge);
+        return b_.value(SpvOpLoad, f32, {result});
+    }
+
     // div.rn, rcp.rn and sqrt.rn are correctly rounded; Vulkan's are not, so
     // with shaderFloat64 they are computed in f64, whose error is far smaller
     // than the distance of any such f32 result from a rounding boundary.
@@ -1716,12 +1760,17 @@ private:
             if (keeps_arithmetic(in)) r = with_denormals(Arithmetic::fma, {a, b, c}, r);
             fout(in, r);
         } else if (op == "div") {
+            // a * rcp(b) with the product's denormals kept as well.
+            const bool keep = keeps_arithmetic(in);
+            auto times = [&](std::uint32_t x, std::uint32_t y) {
+                const std::uint32_t r = b_.value(SpvOpFMul, f32, {x, y});
+                return keep ? with_denormals(Arithmetic::mul, {x, y}, r) : r;
+            };
             if (in.has("approx")) {
                 // a * rcp(b), without .full's operand scaling: for
                 // 2^126 < |b| < 2^128 the reciprocal flushes to zero.
                 const std::uint32_t a = fin(in, 1), b = fin(in, 2);
-                const std::uint32_t r = b_.value(SpvOpFDiv, f32, {b_.f32_bits(0x3f800000u), b});
-                fout(in, b_.value(SpvOpFMul, f32, {a, r}));
+                fout(in, times(a, estimate(GLSLstd450Bad, b, keep)));
             } else if (in.has("full")) {
                 // NVIDIA hardware evaluates div.full as a * rcp(b) with
                 // operand scaling for |b| > 2^126, mirrored here.
@@ -1729,19 +1778,18 @@ private:
                 const std::uint32_t huge = b_.value(SpvOpFOrdGreaterThan, b_.t_bool(),
                     {b_.ext(f32, GLSLstd450FAbs, {b}), b_.f32_bits(0x7e800000u)});
                 const std::uint32_t scale = b_.value(SpvOpSelect, f32, {huge, b_.f32_bits(0x3e800000u), b_.f32_bits(0x3f800000u)});
-                const std::uint32_t sa = b_.value(SpvOpFMul, f32, {a, scale});
-                const std::uint32_t sb = b_.value(SpvOpFMul, f32, {b, scale});
-                const std::uint32_t r = b_.value(SpvOpFDiv, f32, {b_.f32_bits(0x3f800000u), sb});
-                fout(in, b_.value(SpvOpFMul, f32, {sa, r}));
+                const std::uint32_t sa = times(a, scale);
+                const std::uint32_t sb = times(b, scale);
+                fout(in, times(sa, estimate(GLSLstd450Bad, sb, keep)));
             } else {
                 fout(in, b_.value(SpvOpFDiv, f32, {fin(in, 1), fin(in, 2)}));
             }
         } else if (op == "rcp") {
-            fout(in, b_.value(SpvOpFDiv, f32, {b_.f32_bits(0x3f800000u), fin(in, 1)}));
+            fout(in, estimate(GLSLstd450Bad, fin(in, 1), keeps_arithmetic(in)));
         } else if (op == "sqrt") {
-            fout(in, b_.ext(f32, GLSLstd450Sqrt, {fin(in, 1)}));
+            fout(in, estimate(GLSLstd450Sqrt, fin(in, 1), keeps_arithmetic(in)));
         } else if (op == "rsqrt") {
-            fout(in, b_.ext(f32, GLSLstd450InverseSqrt, {fin(in, 1)}));
+            fout(in, estimate(GLSLstd450InverseSqrt, fin(in, 1), keeps_arithmetic(in)));
         } else if (op == "sin" || op == "cos" || op == "lg2" || op == "ex2") {
             const GLSLstd450 code = op == "sin" ? GLSLstd450Sin : op == "cos" ? GLSLstd450Cos
                                   : op == "lg2" ? GLSLstd450Log2 : GLSLstd450Exp2;
