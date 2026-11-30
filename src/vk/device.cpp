@@ -890,6 +890,7 @@ bool Device::initialize(int index, std::string &error)
     c.subgroup_ballot = (subgroup_basic.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
                         (subgroup_basic.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
     c.int64 = features2.features.shaderInt64;
+    c.float64 = features2.features.shaderFloat64;
     c.max_workgroup_subgroups = subgroup_ext ? subgroup_props.maxComputeWorkgroupSubgroups : 0;
     const bool size_control = subgroup_ext && subgroup_features.subgroupSizeControl &&
                               subgroup_features.computeFullSubgroups &&
@@ -994,6 +995,7 @@ bool Device::initialize(int index, std::string &error)
     VkPhysicalDeviceFeatures2 enable{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     enable.features.robustBufferAccess = VK_TRUE;
     enable.features.shaderInt64 = c.int64 ? VK_TRUE : VK_FALSE;
+    enable.features.shaderFloat64 = c.float64 ? VK_TRUE : VK_FALSE;
     VkPhysicalDeviceSubgroupSizeControlFeatures enable_subgroup{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES};
     std::vector<const char *> enabled_extensions;

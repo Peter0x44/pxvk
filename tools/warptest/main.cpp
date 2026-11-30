@@ -406,6 +406,7 @@ int main(int argc, char **argv)
             pxvk::ptx::CompileOptions options;
             options.native_ftz = caps.native_ftz;
             options.preserve_denorm = caps.preserve_denorm;
+            options.float64 = caps.float64;
             options.preserve_nan = caps.preserve_nan;
             options.subgroup_shuffle = caps.subgroup_shuffle;
             options.subgroup_ballot = caps.subgroup_ballot;

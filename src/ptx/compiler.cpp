@@ -524,6 +524,126 @@ private:
         return b_.value(SpvOpLogicalAnd, boolean, {b_.value(SpvOpLogicalNot, boolean, {nan}), result});
     }
 
+    // ---- denormals through f64 --------------------------------------------
+    enum class Arithmetic { add, mul, fma };
+
+    bool keeps_arithmetic(const Instruction &in) const { return keeps(in) && options_.float64; }
+
+    std::uint32_t t_f64()
+    {
+        b_.capability(SpvCapabilityFloat64);
+        return b_.type(SpvOpTypeFloat, {64});
+    }
+
+    std::uint32_t f64_power(int exponent)
+    {
+        return b_.value(SpvOpBitcast, t_f64(), {b_.constant64(std::uint64_t(1023 + exponent) << 52)});
+    }
+
+    std::uint32_t magnitude(std::uint32_t v)
+    {
+        return b_.value(SpvOpBitwiseAnd, b_.t_u32(), {as_bits(v), b_.u32(0x7fffffffu)});
+    }
+
+    // f32 -> f64 keeping denormals, which the conversion would flush.
+    std::uint32_t widen(std::uint32_t v)
+    {
+        const std::uint32_t f64 = t_f64(), boolean = b_.t_bool();
+        const std::uint32_t m = magnitude(v);
+        const std::uint32_t small = b_.value(SpvOpULessThan, boolean, {m, b_.u32(0x00800000u)});
+        const std::uint32_t scaled = b_.value(SpvOpFMul, f64, {b_.value(SpvOpConvertUToF, f64, {m}), f64_power(-149)});
+        const std::uint32_t negative = b_.value(SpvOpINotEqual, boolean, {as_bits(v), m});
+        const std::uint32_t denormal = b_.value(SpvOpSelect, f64,
+            {negative, b_.value(SpvOpFNegate, f64, {scaled}), scaled});
+        return b_.value(SpvOpSelect, f64, {small, denormal, b_.value(SpvOpFConvert, f64, {v})});
+    }
+
+    // f64 -> f32, rounding to nearest, producing denormals itself.
+    std::uint32_t narrow(std::uint32_t d)
+    {
+        const std::uint32_t f64 = t_f64(), u32 = b_.t_u32(), u64 = b_.t_u64(), boolean = b_.t_bool();
+        info_.uses_int64 = true;
+        const std::uint32_t size = b_.ext(f64, GLSLstd450FAbs, {d});
+        const std::uint32_t small = b_.value(SpvOpFOrdLessThan, boolean, {size, f64_power(-126)});
+        const std::uint32_t steps = b_.ext(f64, GLSLstd450RoundEven,
+            {b_.value(SpvOpFMul, f64, {b_.ext(f64, GLSLstd450NMin, {size, f64_power(-126)}), f64_power(149)})});
+        const std::uint32_t high = b_.value(SpvOpUConvert, u32,
+            {b_.value(SpvOpShiftRightLogical, u64, {b_.value(SpvOpBitcast, u64, {d}), b_.u32(32)})});
+        const std::uint32_t denormal = b_.value(SpvOpBitwiseOr, u32,
+            {b_.value(SpvOpConvertFToU, u32, {steps}), b_.value(SpvOpBitwiseAnd, u32, {high, b_.u32(0x80000000u)})});
+        const std::uint32_t normal = as_bits(b_.value(SpvOpFConvert, b_.t_f32(), {d}));
+        return as_float(b_.value(SpvOpSelect, u32, {small, denormal, normal}));
+    }
+
+    std::uint32_t wide_op(SpvOp code, std::uint32_t a, std::uint32_t b)
+    {
+        const std::uint32_t r = b_.value(code, t_f64(), {a, b});
+        b_.decorate(r, SpvDecorationNoContraction);
+        return r;
+    }
+
+    // a*b + c with one rounding to f32: the product of two floats is exact in
+    // f64, and the sum is rounded to odd so that narrowing cannot round twice.
+    std::uint32_t wide_fma(std::uint32_t a, std::uint32_t b, std::uint32_t c)
+    {
+        const std::uint32_t f64 = t_f64(), u64 = b_.t_u64(), boolean = b_.t_bool();
+        const std::uint32_t p = wide_op(SpvOpFMul, a, b);
+        const std::uint32_t s = wide_op(SpvOpFAdd, p, c);
+        const std::uint32_t added = wide_op(SpvOpFSub, s, p);
+        const std::uint32_t error = wide_op(SpvOpFAdd, wide_op(SpvOpFSub, p, wide_op(SpvOpFSub, s, added)),
+                                            wide_op(SpvOpFSub, c, added));
+        const std::uint32_t bits = b_.value(SpvOpBitcast, u64, {s});
+        const std::uint32_t zero = b_.value(SpvOpBitcast, f64, {b_.constant64(0)});
+        const std::uint32_t inexact = b_.value(SpvOpFOrdNotEqual, boolean, {error, zero});
+        const std::uint32_t even = b_.value(SpvOpIEqual, boolean,
+            {b_.value(SpvOpBitwiseAnd, u64, {bits, b_.constant64(1)}), b_.constant64(0)});
+        const std::uint32_t away = b_.value(SpvOpLogicalEqual, boolean,
+            {b_.value(SpvOpFOrdGreaterThan, boolean, {error, zero}),
+             b_.value(SpvOpFOrdGreaterThan, boolean, {s, zero})});
+        const std::uint32_t next = b_.value(SpvOpSelect, u64,
+            {away, b_.value(SpvOpIAdd, u64, {bits, b_.constant64(1)}),
+             b_.value(SpvOpISub, u64, {bits, b_.constant64(1)})});
+        const std::uint32_t odd = b_.value(SpvOpSelect, u64,
+            {b_.value(SpvOpLogicalAnd, boolean, {inexact, even}), next, bits});
+        return b_.value(SpvOpBitcast, f64, {odd});
+    }
+
+    // The CUDA result of an add (x + y), mul or fma without .ftz. `hardware`
+    // is right unless a denormal goes in or a tiny result may have been
+    // flushed; only those cases pay for f64.
+    std::uint32_t with_denormals(Arithmetic kind, std::vector<std::uint32_t> v, std::uint32_t hardware)
+    {
+        const std::uint32_t f32 = b_.t_f32(), u32 = b_.t_u32(), boolean = b_.t_bool();
+        auto either = [&](std::uint32_t x, std::uint32_t y) { return b_.value(SpvOpLogicalOr, boolean, {x, y}); };
+        std::uint32_t denormal = 0, zero = 0;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const std::uint32_t m = magnitude(v[i]);
+            const std::uint32_t d = b_.value(SpvOpULessThan, boolean,
+                {b_.value(SpvOpISub, u32, {m, b_.u32(1)}), b_.u32(0x007fffffu)});
+            denormal = denormal ? either(denormal, d) : d;
+            if (i >= 2) continue; // a zero addend does not make a product exact
+            const std::uint32_t z = b_.value(SpvOpIEqual, boolean, {m, b_.u32(0)});
+            zero = zero ? either(zero, z) : z;
+        }
+        const std::uint32_t tiny = b_.value(SpvOpULessThan, boolean, {magnitude(hardware), b_.u32(0x01000000u)});
+        const std::uint32_t slow = either(denormal,
+            b_.value(SpvOpLogicalAnd, boolean, {tiny, b_.value(SpvOpLogicalNot, boolean, {zero})}));
+        const std::uint32_t result = b_.local_variable(b_.t_ptr(SpvStorageClassFunction, f32));
+        b_.op(SpvOpStore, {result, hardware});
+        const std::uint32_t then_label = b_.id(), merge = b_.id();
+        b_.op(SpvOpSelectionMerge, {merge, SpvSelectionControlMaskNone});
+        b_.branch_conditional(slow, then_label, merge);
+        b_.label(then_label);
+        for (std::uint32_t &x : v) x = widen(x);
+        const std::uint32_t wide = kind == Arithmetic::add ? wide_op(SpvOpFAdd, v[0], v[1])
+                                 : kind == Arithmetic::mul ? wide_op(SpvOpFMul, v[0], v[1])
+                                                           : wide_fma(v[0], v[1], v[2]);
+        b_.op(SpvOpStore, {result, narrow(wide)});
+        b_.branch(merge);
+        b_.label(merge);
+        return b_.value(SpvOpLoad, f32, {result});
+    }
+
     // fma for an add/sub whose operand `fusion.index` is a fused product.
     std::uint32_t fused_add(const Instruction &in, const Fusion &fusion)
     {
@@ -538,7 +658,8 @@ private:
             else negate_product = !negate_product;                       // c - a*b
         }
         if (negate_product) a = negate(a, keeps(in));
-        return fused_multiply_add(a, b, c);
+        const std::uint32_t r = fused_multiply_add(a, b, c);
+        return keeps_arithmetic(in) ? with_denormals(Arithmetic::fma, {a, b, c}, r) : r;
     }
 
     // ---- provenance --------------------------------------------------------
@@ -1556,16 +1677,22 @@ private:
                 b_.op(SpvOpStore, {stash->second.first, x});
                 b_.op(SpvOpStore, {stash->second.second, y});
             }
-            const std::uint32_t r = b_.value(code, f32, {x, y});
+            std::uint32_t r = b_.value(code, f32, {x, y});
             // Contraction is decided by plan_contractions (mirroring ptxas);
             // everything else must stay unfused, which some Vulkan drivers
             // (Intel) would otherwise not guarantee.
             b_.decorate(r, SpvDecorationNoContraction);
             if (in.has("sat")) throw Error(".sat is unsupported", in.line);
+            if (keeps_arithmetic(in))
+                r = with_denormals(op == "mul" ? Arithmetic::mul : Arithmetic::add,
+                                   {x, op == "sub" ? negate(y, true) : y}, r);
             fout(in, r);
         } else if (op == "fma" || op == "mad") {
             if (in.has("sat")) throw Error(".sat is unsupported", in.line);
-            fout(in, fused_multiply_add(fin(in, 1), fin(in, 2), fin(in, 3)));
+            const std::uint32_t a = fin(in, 1), b = fin(in, 2), c = fin(in, 3);
+            std::uint32_t r = fused_multiply_add(a, b, c);
+            if (keeps_arithmetic(in)) r = with_denormals(Arithmetic::fma, {a, b, c}, r);
+            fout(in, r);
         } else if (op == "div") {
             if (in.has("approx")) {
                 // a * rcp(b), without .full's operand scaling: for

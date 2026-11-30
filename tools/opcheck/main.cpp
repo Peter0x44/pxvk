@@ -693,6 +693,7 @@ int main(int argc, char **argv)
     pxvk::ptx::CompileOptions options;
     options.native_ftz = device.caps().native_ftz;
     options.preserve_denorm = device.caps().preserve_denorm;
+    options.float64 = device.caps().float64;
     options.preserve_nan = device.caps().preserve_nan;
     options.float_atomic_add = device.caps().float_atomic_add;
     options.shader_clock = device.caps().shader_clock;

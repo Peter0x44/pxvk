@@ -267,6 +267,7 @@ CUresult initialize(State &s)
     s.options.native_ftz = caps.native_ftz;
     s.options.no_ftz_emulation = env_flag("PXVK_NO_FTZ_EMULATION");
     s.options.preserve_denorm = caps.preserve_denorm;
+    s.options.float64 = caps.float64;
     s.options.preserve_nan = caps.preserve_nan;
     s.options.emulate_warps = caps.narrow_subgroups();
     s.options.int64 = caps.int64;

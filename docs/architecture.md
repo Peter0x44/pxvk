@@ -398,12 +398,13 @@ behaves like a mobile driver: a 128 MiB storage range and 8-lane subgroups.
 
 - `div.rn`/`sqrt.rn` are not correctly rounded (Vulkan precision); PhysX
   does not use them.
-- On NVIDIA, f32 arithmetic without `.ftz` (`add`, `sub`, `mul`, `fma`)
-  flushes denormals where CUDA keeps them: the Vulkan driver flushes by
-  default and has no `DenormPreserve`. PhysX 2.x and 3.x use such
-  instructions only for integer-to-float conversions, which are unaffected;
-  APEX Particles and Turbulence use them throughout, so their results can
-  differ from native for values around 10^-38.
+- NVIDIA's Vulkan driver has no `DenormPreserve` and flushes denormals where
+  CUDA keeps them. There (and on any device without the mode) instructions
+  without `.ftz` work on the bits for `neg`, `abs` and comparisons, and
+  `add`, `sub`, `mul` and `fma` compute their denormal and tiny-result cases
+  in f64 (`shaderFloat64`). PhysX 2.x and 3.x have no such arithmetic; APEX
+  Particles and Turbulence use it throughout, and the extra test per
+  instruction has not been timed in a game. `PXVK_NO_FTZ_EMULATION` skips it.
 - `%clock` reads the subgroup clock of `VK_KHR_shader_clock` and is 0 on
   devices without it. Only PhysX 2.7.5 uses it, to seed the random numbers
   of fluid force fields, which differ between runs natively too.

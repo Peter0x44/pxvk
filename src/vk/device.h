@@ -24,6 +24,7 @@ struct Capabilities {
     std::uint32_t api_version = 0;
     bool discrete = false;
     bool int64 = false;
+    bool float64 = false;
     bool native_ftz = false;       // fp32 denormFlushToZero execution mode
     bool preserve_denorm = false;  // fp32 DenormPreserve execution mode
     bool preserve_nan = false;     // fp32 SignedZeroInfNanPreserve execution mode

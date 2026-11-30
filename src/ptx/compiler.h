@@ -72,6 +72,9 @@ struct CompileOptions {
     // Device supports shaderInt64; kernels with 64-bit integers fail to
     // compile without it.
     bool int64 = true;
+    // Device supports shaderFloat64: without DenormPreserve, arithmetic
+    // without .ftz computes its denormal cases in f64.
+    bool float64 = false;
     // Device supports VK_EXT_shader_atomic_float's shaderBufferFloat32AtomicAdd:
     // global atom/red.add.f32 use OpAtomicFAddEXT instead of a compare-and-swap
     // loop (not with a split heap; shared memory always uses the loop).
