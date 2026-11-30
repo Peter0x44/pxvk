@@ -1756,7 +1756,8 @@ private:
             fout(in, r);
         } else if (op == "fma" || op == "mad") {
             if (in.has("sat")) throw Error(".sat is unsupported", in.line);
-            const std::uint32_t a = fin(in, 1), b = fin(in, 2), c = fin(in, 3);
+            // Loaded last first, the order GCC evaluated them as arguments in.
+            const std::uint32_t c = fin(in, 3), b = fin(in, 2), a = fin(in, 1);
             std::uint32_t r = fused_multiply_add(a, b, c);
             if (keeps_arithmetic(in)) r = with_denormals(Arithmetic::fma, {a, b, c}, r);
             fout(in, r);
