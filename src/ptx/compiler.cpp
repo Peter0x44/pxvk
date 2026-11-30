@@ -644,6 +644,26 @@ private:
         return b_.value(SpvOpLoad, f32, {result});
     }
 
+    // div.rn, rcp.rn and sqrt.rn are correctly rounded; Vulkan's are not, so
+    // with shaderFloat64 they are computed in f64, whose error is far smaller
+    // than the distance of any such f32 result from a rounding boundary.
+    void lower_rounded(const Instruction &in)
+    {
+        const std::uint32_t f64 = t_f64();
+        const bool ftz = in.has("ftz");
+        auto source = [&](std::size_t i) {
+            const std::uint32_t v = operand(in.operands[i], Type{'f', 32}, in.line);
+            return widen(ftz ? flush(v) : v);
+        };
+        std::uint32_t wide = 0;
+        if (in.op == "div") wide = wide_op(SpvOpFDiv, source(1), source(2));
+        else if (in.op == "rcp") wide = wide_op(SpvOpFDiv, f64_power(0), source(1));
+        else wide = b_.ext(f64, GLSLstd450Sqrt, {source(1)});
+        std::uint32_t r = narrow(wide);
+        if (ftz) r = flush(r);
+        write(in.operands[0], r, Type{'f', 32}, in.line);
+    }
+
     // fma for an add/sub whose operand `fusion.index` is a fused product.
     std::uint32_t fused_add(const Instruction &in, const Fusion &fusion)
     {
@@ -1667,7 +1687,9 @@ private:
         // silently wrong.
         if (in.has("rz") || in.has("rm") || in.has("rp"))
             throw Error("directed rounding is unsupported: " + in.text(), in.line);
-        if ((op == "add" || op == "sub") && fused_.count(&in)) {
+        if (options_.float64 && in.has("rn") && (op == "div" || op == "rcp" || op == "sqrt")) {
+            lower_rounded(in);
+        } else if ((op == "add" || op == "sub") && fused_.count(&in)) {
             fout(in, fused_add(in, fused_.at(&in)));
         } else if (op == "add" || op == "sub" || op == "mul") {
             const SpvOp code = op == "add" ? SpvOpFAdd : op == "sub" ? SpvOpFSub : SpvOpFMul;
