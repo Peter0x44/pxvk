@@ -273,7 +273,9 @@ checked heap load using the binding table in the launch block.
   integrated GPU with under 1 GiB of that (a Ryzen laptop under Windows
   reports 256 MiB, which had limited the heap to 192 MiB) takes it from
   host-visible system memory instead, up to half of that heap (1759 MiB
-  there).
+  there). A 32-bit program gets only part of it, as that memory takes
+  address space: 448 MiB there, or 1280 MiB if the program is
+  large-address-aware (128 MiB before).
 
 ## Compilation caches
 
