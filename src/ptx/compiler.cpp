@@ -265,6 +265,9 @@ private:
         native_ftz_ = options_.native_ftz && any_float && all_ftz;
         emulate_ftz_ = !native_ftz_ && !options_.no_ftz_emulation;
         preserve_denorm_ = !native_ftz_ && any_float && options_.preserve_denorm;
+        // Without DenormPreserve (NVIDIA's Vulkan driver) float operations
+        // flush denormals, so instructions without .ftz work on the bits.
+        keep_denorm_ = !options_.preserve_denorm && !options_.no_ftz_emulation;
     }
 
     // Emulated .ftz flushes every input and output. Most inputs are outputs
@@ -483,6 +486,44 @@ private:
         return r;
     }
 
+    bool keeps(const Instruction &in) const { return keep_denorm_ && !in.has("ftz"); }
+
+    std::uint32_t as_bits(std::uint32_t v) { return b_.value(SpvOpBitcast, b_.t_u32(), {v}); }
+    std::uint32_t as_float(std::uint32_t v) { return b_.value(SpvOpBitcast, b_.t_f32(), {v}); }
+
+    // fneg, on the sign bit where the driver would flush the operand.
+    std::uint32_t negate(std::uint32_t v, bool keep)
+    {
+        if (!keep) return b_.value(SpvOpFNegate, b_.t_f32(), {v});
+        return as_float(b_.value(SpvOpBitwiseXor, b_.t_u32(), {as_bits(v), b_.u32(0x80000000u)}));
+    }
+
+    // A float comparison on the bits: sign-magnitude values compare as signed
+    // integers, and NaN decides ordered against unordered.
+    std::uint32_t compare_bits(const std::string &cmp, std::uint32_t a, std::uint32_t b, int line)
+    {
+        const std::uint32_t u32 = b_.t_u32(), boolean = b_.t_bool();
+        std::uint32_t nan = 0;
+        auto key = [&](std::uint32_t v) {
+            const std::uint32_t bits = as_bits(v);
+            const std::uint32_t magnitude = b_.value(SpvOpBitwiseAnd, u32, {bits, b_.u32(0x7fffffffu)});
+            const std::uint32_t is_nan = b_.value(SpvOpUGreaterThan, boolean, {magnitude, b_.u32(0x7f800000u)});
+            nan = nan ? b_.value(SpvOpLogicalOr, boolean, {nan, is_nan}) : is_nan;
+            const std::uint32_t negative = b_.value(SpvOpINotEqual, boolean, {bits, magnitude});
+            return b_.value(SpvOpSelect, u32, {negative, b_.value(SpvOpSNegate, u32, {magnitude}), magnitude});
+        };
+        const std::uint32_t x = key(a), y = key(b);
+        static const std::map<std::string, SpvOp> codes = {
+            {"eq", SpvOpIEqual}, {"ne", SpvOpINotEqual}, {"lt", SpvOpSLessThan}, {"le", SpvOpSLessThanEqual},
+            {"gt", SpvOpSGreaterThan}, {"ge", SpvOpSGreaterThanEqual}};
+        const bool unordered = cmp.size() == 3 && cmp.back() == 'u';
+        const auto found = codes.find(unordered ? cmp.substr(0, 2) : cmp);
+        if (found == codes.end()) throw Error("unsupported float comparison " + cmp, line);
+        const std::uint32_t result = b_.value(found->second, boolean, {x, y});
+        if (unordered) return b_.value(SpvOpLogicalOr, boolean, {nan, result});
+        return b_.value(SpvOpLogicalAnd, boolean, {b_.value(SpvOpLogicalNot, boolean, {nan}), result});
+    }
+
     // fma for an add/sub whose operand `fusion.index` is a fused product.
     std::uint32_t fused_add(const Instruction &in, const Fusion &fusion)
     {
@@ -493,10 +534,10 @@ private:
         std::uint32_t c = fin(in, fusion.index == 1 ? 2 : 1);
         bool negate_product = fusion.negated;
         if (in.op == "sub") {
-            if (fusion.index == 1) c = b_.value(SpvOpFNegate, f32, {c}); // a*b - c
+            if (fusion.index == 1) c = negate(c, keeps(in)); // a*b - c
             else negate_product = !negate_product;                       // c - a*b
         }
-        if (negate_product) a = b_.value(SpvOpFNegate, f32, {a});
+        if (negate_product) a = negate(a, keeps(in));
         return fused_multiply_add(a, b, c);
     }
 
@@ -1557,9 +1598,11 @@ private:
                                   : op == "lg2" ? GLSLstd450Log2 : GLSLstd450Exp2;
             fout(in, b_.ext(f32, code, {fin(in, 1)}));
         } else if (op == "abs") {
-            fout(in, b_.ext(f32, GLSLstd450FAbs, {fin(in, 1)}));
+            if (keeps(in))
+                fout(in, as_float(b_.value(SpvOpBitwiseAnd, b_.t_u32(), {as_bits(fin(in, 1)), b_.u32(0x7fffffffu)})));
+            else fout(in, b_.ext(f32, GLSLstd450FAbs, {fin(in, 1)}));
         } else if (op == "neg") {
-            fout(in, b_.value(SpvOpFNegate, f32, {fin(in, 1)}));
+            fout(in, negate(fin(in, 1), keeps(in)));
         } else if (op == "min" || op == "max") {
             // PTX min/max return the non-NaN operand, exactly NMin/NMax.
             fout(in, b_.ext(f32, op == "min" ? GLSLstd450NMin : GLSLstd450NMax, {fin(in, 1), fin(in, 2)}));
@@ -2077,7 +2120,9 @@ private:
         }
         std::uint32_t a = type.kind == 'f' ? fin(in, 1) : operand(in.operands[1], type, in.line);
         std::uint32_t c = type.kind == 'f' ? fin(in, 2) : operand(in.operands[2], type, in.line);
-        std::uint32_t p = compare(cmp, type, a, c, in.line);
+        std::uint32_t p = type.kind == 'f' && keeps(in) && cmp != "num" && cmp != "nan"
+                              ? compare_bits(cmp, a, c, in.line)
+                              : compare(cmp, type, a, c, in.line);
         if (!combine.empty()) {
             const std::uint32_t q = operand(in.operands[3], Type{'p', 1}, in.line);
             const SpvOp code = combine == "and" ? SpvOpLogicalAnd : combine == "or" ? SpvOpLogicalOr : SpvOpLogicalNotEqual;
@@ -2544,6 +2589,7 @@ private:
     bool native_ftz_ = false;
     bool emulate_ftz_ = false; // .ftz flushes are emitted per operation
     bool preserve_denorm_ = false; // DenormPreserve execution mode
+    bool keep_denorm_ = false;     // emulate denormals for instructions without .ftz
     std::uint32_t predicate_ = 0; // emulate_warps: condition of the arm being emitted predicated
     std::set<std::string> flushed_; // registers that never hold a denormal (emulated ftz)
     std::map<std::string, ParamSlot> params_;
