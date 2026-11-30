@@ -111,6 +111,8 @@ struct Device::Impl {
     std::vector<VkMappedMemoryRange> pending_invalidates;
     std::map<std::string, KernelTime> profile;
 
+    VkMemoryPropertyFlags heap_required = 0, heap_preferred = 0; // for the CUDA heap
+
     // ---- buffers ------------------------------------------------------------
     // The first type with `required` and `preferred | best`, else the first
     // with `required` and `preferred`, else the first with `required`.
@@ -912,6 +914,31 @@ bool Device::initialize(int index, std::string &error)
         if (d.memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
             c.device_local_bytes = std::max<std::uint64_t>(c.device_local_bytes, d.memory_properties.memoryHeaps[i].size);
 
+    // The memory the CUDA heap comes from: normally device-local, and at most
+    // three quarters of it. An integrated GPU may call only a small carve-out
+    // of RAM device-local (256 MiB on a Ryzen laptop under Windows, where
+    // PhysX needs more), while it reaches the rest of RAM just as well: then
+    // the heap comes from there, up to half of it.
+    d.heap_required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    d.heap_preferred = 0;
+    std::uint64_t heap_budget = c.device_local_bytes * 3 / 4;
+    if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && c.device_local_bytes < (1ull << 30)) {
+        std::uint64_t system = 0;
+        for (std::uint32_t i = 0; i < d.memory_properties.memoryTypeCount; ++i) {
+            const VkMemoryType &type = d.memory_properties.memoryTypes[i];
+            const VkMemoryHeap &heap = d.memory_properties.memoryHeaps[type.heapIndex];
+            if ((type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                !(heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT))
+                system = std::max<std::uint64_t>(system, heap.size);
+        }
+        if (system / 2 > heap_budget) {
+            heap_budget = system / 2;
+            // Preferred, not required: the heap is never mapped.
+            d.heap_required = 0;
+            d.heap_preferred = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        }
+    }
+
     // Split heap only where a single storage-buffer descriptor cannot cover
     // what PhysX applications allocate (FluidMark alone asks for a 256 MB
     // GPU heap): a window per 2^shift bytes, selected per access.
@@ -921,7 +948,7 @@ bool Device::initialize(int index, std::string &error)
         can_split) {
         std::uint32_t shift = 20; // windows of at least 1 MiB
         while (shift < 30 && (2ull << shift) <= props.limits.maxStorageBufferRange) ++shift;
-        std::uint64_t wanted = std::min<std::uint64_t>(c.device_local_bytes * 3 / 4, 0xF0000000u);
+        std::uint64_t wanted = std::min<std::uint64_t>(heap_budget, 0xF0000000u);
         wanted = std::min<std::uint64_t>(wanted, maintenance3.maxMemoryAllocationSize);
         // Bindings 1, 2 and 4, plus the out-of-range window, also count.
         const std::uint64_t storage_slots = props.limits.maxPerStageDescriptorStorageBuffers > 4
@@ -937,7 +964,7 @@ bool Device::initialize(int index, std::string &error)
     }
     // One allocation, leaving headroom for the application's own rendering;
     // 32-bit device pointers end at 4 GiB, minus space for the guard region.
-    c.max_heap_bytes = std::min<std::uint64_t>({c.max_heap_bytes, c.device_local_bytes * 3 / 4, 0xF0000000u});
+    c.max_heap_bytes = std::min<std::uint64_t>({c.max_heap_bytes, heap_budget, 0xF0000000u});
     if (maintenance3.maxMemoryAllocationSize)
         c.max_heap_bytes = std::min<std::uint64_t>(c.max_heap_bytes, maintenance3.maxMemoryAllocationSize);
     c.max_heap_bytes &= ~std::uint64_t{3}; // vkCmdFillBuffer sizes are multiples of 4
@@ -1162,12 +1189,12 @@ bool Device::ensure_heap(std::uint64_t bytes, std::string &error)
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     Buffer grown;
-    if (!d.create_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, grown, error)) {
+    if (!d.create_buffer(size, usage, d.heap_required, d.heap_preferred, grown, error)) {
         // The old heap stays allocated during the copy; if the extra quarter
         // does not fit beside it, try exactly what is needed.
         if (needed >= size) return false;
         size = needed;
-        if (!d.create_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, grown, error)) return false;
+        if (!d.create_buffer(size, usage, d.heap_required, d.heap_preferred, grown, error)) return false;
     }
     d.begin();
     if (d.heap.buffer) {

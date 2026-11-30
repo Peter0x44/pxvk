@@ -269,6 +269,11 @@ checked heap load using the binding table in the launch block.
   benchmark on ANV a third of its frame rate (40 against 62 fps): PhysX
   read about 4 GiB of results and pxvk 3 GiB of uploads through it.
 - Pipelines are created per (kernel, block size, shared-memory bucket).
+- The heap comes from device-local memory, up to three quarters of it. An
+  integrated GPU with under 1 GiB of that (a Ryzen laptop under Windows
+  reports 256 MiB, which had limited the heap to 192 MiB) takes it from
+  host-visible system memory instead, up to half of that heap (1759 MiB
+  there).
 
 ## Compilation caches
 
