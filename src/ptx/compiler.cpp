@@ -1867,6 +1867,13 @@ private:
         if (op == "div" || op == "rem") {
             const std::uint32_t a = is_signed ? sign_extend(src(1), type.bits) : src(1);
             const std::uint32_t c = is_signed ? sign_extend(src(2), type.bits) : src(2);
+            if (op == "rem" && is_signed) {
+                // NVIDIA's Vulkan driver returns the unsigned remainder for
+                // OpSRem with negative operands (opcheck): derive it from the
+                // quotient, which it gets right.
+                const std::uint32_t q = b_.value(SpvOpSDiv, ty, {a, c});
+                return result(b_.value(SpvOpISub, ty, {a, b_.value(SpvOpIMul, ty, {q, c})}));
+            }
             const SpvOp code = op == "div" ? (is_signed ? SpvOpSDiv : SpvOpUDiv) : (is_signed ? SpvOpSRem : SpvOpUMod);
             return result(b_.value(code, ty, {a, c}));
         }
