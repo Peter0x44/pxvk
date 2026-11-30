@@ -396,8 +396,8 @@ behaves like a mobile driver: a 128 MiB storage range and 8-lane subgroups.
 
 ## Known limitations
 
-- `div.rn`/`sqrt.rn` are not correctly rounded (Vulkan precision); PhysX
-  does not use them.
+- `div.rn`, `rcp.rn` and `sqrt.rn` are correctly rounded only with
+  `shaderFloat64` (computed in f64); PhysX does not use them.
 - NVIDIA's Vulkan driver has no `DenormPreserve` and flushes denormals where
   CUDA keeps them. There (and on any device without the mode) instructions
   without `.ftz` work on the bits for `neg`, `abs` and comparisons, and

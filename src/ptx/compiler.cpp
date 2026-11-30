@@ -647,7 +647,8 @@ private:
     // 1/x, sqrt(x) or 1/sqrt(x) as the hardware computes it. Without .ftz and
     // where denormals would be flushed, operands outside the normal range (and
     // reciprocals that would be) are scaled by a power of two first.
-    std::uint32_t estimate(GLSLstd450 code, std::uint32_t x, bool keep)
+    // keep_huge false: 1/x of |x| > 2^126 stays flushed, as in div.approx.
+    std::uint32_t estimate(GLSLstd450 code, std::uint32_t x, bool keep, bool keep_huge = true)
     {
         const std::uint32_t f32 = b_.t_f32(), u32 = b_.t_u32(), boolean = b_.t_bool();
         auto apply = [&](std::uint32_t v) {
@@ -660,7 +661,7 @@ private:
             {b_.value(SpvOpISub, u32, {m, b_.u32(1)}), b_.u32(0x007fffffu)});
         // 1/x is denormal from 2^126 on.
         std::uint32_t huge = b_.boolean(false);
-        if (code == GLSLstd450Bad)
+        if (code == GLSLstd450Bad && keep_huge)
             huge = b_.value(SpvOpLogicalAnd, boolean,
                 {b_.value(SpvOpUGreaterThanEqual, boolean, {m, b_.u32(0x7e800000u)}),
                  b_.value(SpvOpULessThan, boolean, {m, b_.u32(0x7f800000u)})});
@@ -1766,15 +1767,29 @@ private:
                 const std::uint32_t r = b_.value(SpvOpFMul, f32, {x, y});
                 return keep ? with_denormals(Arithmetic::mul, {x, y}, r) : r;
             };
+            // NVIDIA's approx and full divide a denormal b by scaling both
+            // operands up (opcheck).
+            auto operands = [&] {
+                std::uint32_t a = fin(in, 1), b = fin(in, 2);
+                if (keep) {
+                    const std::uint32_t denormal = b_.value(SpvOpULessThan, b_.t_bool(),
+                        {b_.value(SpvOpISub, b_.t_u32(), {magnitude(b), b_.u32(1)}), b_.u32(0x007fffffu)});
+                    const std::uint32_t scale = b_.value(SpvOpSelect, f32,
+                        {denormal, b_.f32_bits(0x4b800000u), b_.f32_bits(0x3f800000u)}); // 2^24
+                    a = times(a, scale);
+                    b = times(b, scale);
+                }
+                return std::make_pair(a, b);
+            };
             if (in.has("approx")) {
                 // a * rcp(b), without .full's operand scaling: for
                 // 2^126 < |b| < 2^128 the reciprocal flushes to zero.
-                const std::uint32_t a = fin(in, 1), b = fin(in, 2);
-                fout(in, times(a, estimate(GLSLstd450Bad, b, keep)));
+                const auto [a, b] = operands();
+                fout(in, times(a, estimate(GLSLstd450Bad, b, keep, false)));
             } else if (in.has("full")) {
                 // NVIDIA hardware evaluates div.full as a * rcp(b) with
                 // operand scaling for |b| > 2^126, mirrored here.
-                const std::uint32_t a = fin(in, 1), b = fin(in, 2);
+                const auto [a, b] = operands();
                 const std::uint32_t huge = b_.value(SpvOpFOrdGreaterThan, b_.t_bool(),
                     {b_.ext(f32, GLSLstd450FAbs, {b}), b_.f32_bits(0x7e800000u)});
                 const std::uint32_t scale = b_.value(SpvOpSelect, f32, {huge, b_.f32_bits(0x3e800000u), b_.f32_bits(0x3f800000u)});
