@@ -63,6 +63,7 @@ run the GPU tests.
 | `pxvk-warptest` | stress warp-synchronous shared memory with skewed lanes, per barrier strategy |
 | `pxvk-replay` | replay captured native kernel launches on Vulkan and grade the results |
 | `pxvk-nativeinfo` | native kernel attributes and compiled code, for comparison |
+| `pxvk-heapprobe` | a device's heaps and memory types, and how much of one type a 32-bit process can allocate against its address space (`--2gb` for a process without `/LARGEADDRESSAWARE`); in the tester package |
 | `pxvk-run`, `pxvk-harness.dll` | deterministic runs of the GLUT SDK samples (used by `bench.py`) |
 | `tools/nvcuda-trace` | native CUDA proxy that logs calls and captures launches (separate CMake project) |
 | `tools/check.py` | regression check: corpus, opcheck, replays |

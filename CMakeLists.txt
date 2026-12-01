@@ -80,6 +80,16 @@ if(NOT MSVC)
     target_link_options(pxvk-warptest PRIVATE -static)
 endif()
 
+# Vulkan allocations against the 32-bit address space (tools/heapprobe).
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)
+    add_executable(pxvk-heapprobe tools/heapprobe/main.cpp ${volk_SOURCE_DIR}/volk.c)
+    target_compile_definitions(pxvk-heapprobe PRIVATE VK_NO_PROTOTYPES NOMINMAX _WIN32_WINNT=0x0601)
+    target_link_libraries(pxvk-heapprobe PRIVATE volk::volk_headers Vulkan::Headers)
+    if(NOT MSVC)
+        target_link_options(pxvk-heapprobe PRIVATE -static -Wl,--large-address-aware)
+    endif()
+endif()
+
 add_executable(pxvk-nativeinfo tools/opcheck/nativeinfo.cpp)
 target_link_libraries(pxvk-nativeinfo PRIVATE pxvk-ptx)
 if(NOT MSVC)

@@ -6,6 +6,7 @@
 Creates OUT/NAME/ and OUT/NAME.zip containing:
 
   pxvk-launch.exe, nvcuda.dll, pxvk-nvapi.dll   from the build directory
+  pxvk-heapprobe.exe  Vulkan memory against the address space, for reports
   game-folder/       dinput8.dll (the proxy) with nvcuda.dll and
                      pxvk-nvapi.dll, to copy into a game's folder
   README.md          docs/install.md (the tester guide)
@@ -30,7 +31,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARIES = ["pxvk-launch.exe", "nvcuda.dll", "pxvk-nvapi.dll"]
+BINARIES = ["pxvk-launch.exe", "nvcuda.dll", "pxvk-nvapi.dll", "pxvk-heapprobe.exe"]
 # Copied into a game's executable folder, which then loads pxvk by itself.
 GAME_FOLDER = ["game-folder/dinput8.dll", "nvcuda.dll", "pxvk-nvapi.dll"]
 DOCUMENTS = {"install.md": "README.md", "environment.md": "environment.md", "mirrors-edge.md": "mirrors-edge.md"}

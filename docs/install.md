@@ -304,7 +304,11 @@ Please include:
 - the application and scene, and what you saw: effects present or missing,
   visual glitches, stutter, frame rate compared with PhysX disabled;
 - the complete `PXVK_LOG` file;
-- for a crash, the time and any dump in `%LOCALAPPDATA%\CrashDumps`.
+- for a crash, the time and any dump in `%LOCALAPPDATA%\CrashDumps`;
+- on an integrated GPU (AMD or Intel graphics built into the processor),
+  the output of `pxvk-heapprobe.exe` and of `pxvk-heapprobe.exe --2gb`,
+  run from a command prompt in the pxvk folder
+  (`pxvk-heapprobe.exe > heapprobe.txt`). Each takes a few seconds.
 
 `PXVK_SYNC=1` (very slow) makes the GPU finish each operation before the
 next. It helps tell a synchronization bug from a computation bug. The other
