@@ -28,6 +28,7 @@ struct Buffer {
     VkDeviceSize size = 0;
     void *mapped = nullptr;
     bool coherent = true; // false: invalidate before the host reads (see invalidate())
+    std::uint32_t memory_type = 0;
 };
 
 // All variables are described in docs/environment.md.
@@ -75,6 +76,10 @@ struct Device::Impl {
     VkQueue queue = VK_NULL_HANDLE;
     std::uint32_t family = 0;
     VkPhysicalDeviceMemoryProperties memory_properties{};
+    // CUDA heap in system memory (see initialize): the memory types of that
+    // Vulkan heap, and those of them the host does not cache. 0: the heap is
+    // device-local.
+    std::uint32_t heap_types = 0, heap_uncached_types = 0;
     VkPhysicalDeviceLimits limits{};
     std::uint32_t timestamp_valid_bits = 0;
     float timestamp_period = 1.0f;
@@ -129,9 +134,10 @@ struct Device::Impl {
         return good >= 0 ? good : fallback;
     }
 
+    // Only memory types in `types` (a bit per type index) are considered.
     bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
                        VkMemoryPropertyFlags preferred, Buffer &out, std::string &error,
-                       VkMemoryPropertyFlags best = 0)
+                       VkMemoryPropertyFlags best = 0, std::uint32_t types = ~0u)
     {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         info.size = size;
@@ -144,7 +150,7 @@ struct Device::Impl {
         }
         VkMemoryRequirements requirements;
         vkGetBufferMemoryRequirements(device, out.buffer, &requirements);
-        const int type = find_memory(requirements.memoryTypeBits, required, preferred, best);
+        const int type = find_memory(requirements.memoryTypeBits & types, required, preferred, best);
         if (type < 0) {
             error = "no suitable Vulkan memory type";
             destroy(out);
@@ -161,6 +167,7 @@ struct Device::Impl {
         }
         vkBindBufferMemory(device, out.buffer, out.memory, 0);
         out.coherent = (memory_properties.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+        out.memory_type = static_cast<std::uint32_t>(type);
         if (required & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
             r = vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped);
             if (r != VK_SUCCESS) {
@@ -912,6 +919,37 @@ bool Device::initialize(int index, std::string &error)
         if (d.memory_properties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
             c.device_local_bytes = std::max<std::uint64_t>(c.device_local_bytes, d.memory_properties.memoryHeaps[i].size);
 
+    // The CUDA heap comes from device-local memory, up to three quarters of
+    // it. Some drivers for integrated GPUs call only the BIOS carve-out
+    // device-local and the rest of RAM a separate heap, which the GPU reaches
+    // just as well (a Ryzen 7 4800H with AMD's 2020 driver: 256 MiB
+    // device-local, 3518 MiB of system memory). There, or on any integrated
+    // GPU with PXVK_HEAP_MEMORY=system, the CUDA heap comes from the largest
+    // heap that is not device-local, up to half of it.
+    std::uint64_t heap_budget = c.device_local_bytes * 3 / 4;
+    if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+        const VkPhysicalDeviceMemoryProperties &m = d.memory_properties;
+        int system = -1;
+        for (std::uint32_t i = 0; i < m.memoryHeapCount; ++i)
+            if (!(m.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+                (system < 0 || m.memoryHeaps[i].size > m.memoryHeaps[system].size))
+                system = static_cast<int>(i);
+        const std::uint64_t system_bytes = system >= 0 ? m.memoryHeaps[system].size : 0;
+        const bool forced = _stricmp(env("PXVK_HEAP_MEMORY").c_str(), "system") == 0;
+        if (system >= 0 && (forced || (c.device_local_bytes < (1ull << 30) && system_bytes / 2 > heap_budget))) {
+            for (std::uint32_t i = 0; i < m.memoryTypeCount; ++i) {
+                if (m.memoryTypes[i].heapIndex != static_cast<std::uint32_t>(system)) continue;
+                d.heap_types |= 1u << i;
+                if (!(m.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
+                    d.heap_uncached_types |= 1u << i;
+            }
+            if (d.heap_types) {
+                c.heap_system_bytes = system_bytes;
+                heap_budget = system_bytes / 2;
+            }
+        }
+    }
+
     // Split heap only where a single storage-buffer descriptor cannot cover
     // what PhysX applications allocate (FluidMark alone asks for a 256 MB
     // GPU heap): a window per 2^shift bytes, selected per access.
@@ -921,7 +959,7 @@ bool Device::initialize(int index, std::string &error)
         can_split) {
         std::uint32_t shift = 20; // windows of at least 1 MiB
         while (shift < 30 && (2ull << shift) <= props.limits.maxStorageBufferRange) ++shift;
-        std::uint64_t wanted = std::min<std::uint64_t>(c.device_local_bytes * 3 / 4, 0xF0000000u);
+        std::uint64_t wanted = std::min<std::uint64_t>(heap_budget, 0xF0000000u);
         wanted = std::min<std::uint64_t>(wanted, maintenance3.maxMemoryAllocationSize);
         // Bindings 1, 2 and 4, plus the out-of-range window, also count.
         const std::uint64_t storage_slots = props.limits.maxPerStageDescriptorStorageBuffers > 4
@@ -937,7 +975,7 @@ bool Device::initialize(int index, std::string &error)
     }
     // One allocation, leaving headroom for the application's own rendering;
     // 32-bit device pointers end at 4 GiB, minus space for the guard region.
-    c.max_heap_bytes = std::min<std::uint64_t>({c.max_heap_bytes, c.device_local_bytes * 3 / 4, 0xF0000000u});
+    c.max_heap_bytes = std::min<std::uint64_t>({c.max_heap_bytes, heap_budget, 0xF0000000u});
     if (maintenance3.maxMemoryAllocationSize)
         c.max_heap_bytes = std::min<std::uint64_t>(c.max_heap_bytes, maintenance3.maxMemoryAllocationSize);
     c.max_heap_bytes &= ~std::uint64_t{3}; // vkCmdFillBuffer sizes are multiples of 4
@@ -1134,6 +1172,7 @@ void Device::shutdown()
 
 const Capabilities &Device::caps() const { return impl_->caps; }
 std::uint64_t Device::heap_size() const { return impl_->heap.size; }
+std::uint32_t Device::heap_memory_type() const { return impl_->heap.memory_type; }
 void Device::set_heap_base(std::uint32_t base) { impl_->heap_base = base; }
 std::uint32_t Device::heap_base() const { return impl_->heap_base; }
 const Stats &Device::stats() const { return impl_->stats; }
@@ -1161,13 +1200,22 @@ bool Device::ensure_heap(std::uint64_t bytes, std::string &error)
     if (!d.submit_and_wait(error)) return false;
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    // Device-local memory, or in system memory (see initialize) a type the
+    // host does not cache, as the heap is never mapped and the GPU then need
+    // not snoop CPU caches, else any type of that heap. Only types the
+    // driver allows for this buffer are tried.
+    const auto allocate = [&](VkDeviceSize n, Buffer &out) {
+        if (!d.heap_types) return d.create_buffer(n, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, out, error);
+        return d.create_buffer(n, usage, 0, 0, out, error, 0, d.heap_uncached_types) ||
+               d.create_buffer(n, usage, 0, 0, out, error, 0, d.heap_types);
+    };
     Buffer grown;
-    if (!d.create_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, grown, error)) {
+    if (!allocate(size, grown)) {
         // The old heap stays allocated during the copy; if the extra quarter
         // does not fit beside it, try exactly what is needed.
         if (needed >= size) return false;
         size = needed;
-        if (!d.create_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, grown, error)) return false;
+        if (!allocate(size, grown)) return false;
     }
     d.begin();
     if (d.heap.buffer) {

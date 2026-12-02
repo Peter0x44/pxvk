@@ -1,6 +1,7 @@
 // Vulkan compute backend for pxvk.
 //
-// CUDA device memory is one device-local storage buffer ("heap"); a CUDA
+// CUDA device memory is one storage buffer ("heap"), device-local except on
+// integrated GPUs that call only a small carve-out device-local; a CUDA
 // device pointer is heap_base + byte offset. Every operation (uploads,
 // fills, copies, dispatches) is recorded into a single command batch in
 // issue order with full barriers between commands, which preserves CUDA
@@ -61,8 +62,13 @@ struct Capabilities {
     std::uint32_t max_workgroup_count[3] = {0, 0, 0};
     std::uint32_t max_shared_bytes = 0;
     // Largest CUDA heap pxvk allocates: the storage-buffer range (or the
-    // split windows), at most 3/4 of device-local memory, one allocation.
+    // split windows), at most 3/4 of device-local memory (half of
+    // heap_system_bytes when set), one allocation.
     std::uint64_t max_heap_bytes = 0;
+    // Size of the system-memory Vulkan heap the CUDA heap comes from
+    // (integrated GPUs with under 1 GiB device-local, or
+    // PXVK_HEAP_MEMORY=system); 0 when it is device-local.
+    std::uint64_t heap_system_bytes = 0;
     // Split heap (ptx::CompileOptions::heap_window_shift): used only when
     // maxStorageBufferRange is below 512 MiB (lavapipe, most mobile drivers).
     // Shaders then see the heap as heap_windows descriptors of
@@ -122,6 +128,7 @@ public:
     // Heap management. Growing preserves contents.
     bool ensure_heap(std::uint64_t bytes, std::string &error);
     std::uint64_t heap_size() const;
+    std::uint32_t heap_memory_type() const; // Vulkan memory type index of the heap
     void set_heap_base(std::uint32_t base);
     std::uint32_t heap_base() const;
 

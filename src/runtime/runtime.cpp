@@ -292,10 +292,10 @@ CUresult initialize(State &s)
         s.device.load_pipeline_cache(s.pipeline_cache_path);
     }
     s.device.set_timing(s.profile);
-    s.log.write("init device=\"%s\" vendor=%04x subgroup=%u native_ftz=%d preserve_denorm=%d subgroup_control=%d warp_subgroup=%u preserve_nan=%d shared=%u heap_limit=%lluMiB heap_windows=%u warp_emulation=%d maximal_reconvergence=%d float_atomics=%d ftz_emulation=%d sms=%u nvapi=%s",
+    s.log.write("init device=\"%s\" vendor=%04x subgroup=%u native_ftz=%d preserve_denorm=%d subgroup_control=%d warp_subgroup=%u preserve_nan=%d shared=%u heap_limit=%lluMiB heap_memory=%s heap_windows=%u warp_emulation=%d maximal_reconvergence=%d float_atomics=%d ftz_emulation=%d sms=%u nvapi=%s",
                 caps.name.c_str(), caps.vendor_id, caps.subgroup_size, caps.native_ftz, caps.preserve_denorm,
                 caps.subgroup_control, caps.warp_subgroup_size, caps.preserve_nan, caps.max_shared_bytes,
-                static_cast<unsigned long long>(s.heap_limit >> 20),
+                static_cast<unsigned long long>(s.heap_limit >> 20), caps.heap_system_bytes ? "system" : "device",
                 caps.heap_windows, s.options.emulate_warps, caps.maximal_reconvergence, s.options.float_atomic_add,
                 !caps.native_ftz && !s.options.no_ftz_emulation, caps.multiprocessor_count, pxvk::runtime::nvapi_mode());
     if (caps.validation != "off") s.log.write("validation %s", caps.validation.c_str());
@@ -356,8 +356,8 @@ CUresult allocate(State &s, std::size_t requested, std::uint32_t alignment, std:
     const std::uint64_t heap_before = s.device.heap_size();
     if (!s.device.ensure_heap(start + size, error)) return failure(s, "heap", error, CUDA_ERROR_OUT_OF_MEMORY);
     if (s.device.heap_size() != heap_before)
-        s.log.write("heap grow %lluKiB -> %lluKiB", static_cast<unsigned long long>(heap_before >> 10),
-                    static_cast<unsigned long long>(s.device.heap_size() >> 10));
+        s.log.write("heap grow %lluKiB -> %lluKiB type=%u", static_cast<unsigned long long>(heap_before >> 10),
+                    static_cast<unsigned long long>(s.device.heap_size() >> 10), s.device.heap_memory_type());
     const std::uint32_t gap_start = s.heap_end;
     s.heap_end = static_cast<std::uint32_t>(start + size);
     if (start > gap_start) add_free(s, gap_start, static_cast<std::uint32_t>(start - gap_start));
