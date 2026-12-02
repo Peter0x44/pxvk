@@ -1128,7 +1128,35 @@ bool Device::initialize(int index, std::string &error)
     if (c.heap_windows != 0 &&
         !d.create_buffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, d.dummy, error))
         return false;
+
+    // On Windows, AMD's driver backs host-visible memory with pages in the
+    // process, mapped or not, so a system-memory heap takes address space.
+    // A 32-bit process has little: cap the heap at half the largest free
+    // region left now, as growth needs the old and the new heap at once,
+    // after 128 MiB for pinned memory and staging (Arkham Origins pins about
+    // 60 MiB).
+    if (sizeof(void *) == 4 && d.heap_types) {
+        constexpr std::uint64_t kReserve = 128ull << 20;
+        c.free_address_space = largest_free_address_space();
+        const std::uint64_t cap = c.free_address_space > kReserve ? (c.free_address_space - kReserve) / 2 : 0;
+        c.max_heap_bytes = std::min(c.max_heap_bytes, cap) & ~std::uint64_t{3};
+    }
     return true;
+}
+
+std::uint64_t largest_free_address_space()
+{
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    auto *p = static_cast<char *>(si.lpMinimumApplicationAddress);
+    auto *end = static_cast<char *>(si.lpMaximumApplicationAddress);
+    std::uint64_t largest = 0;
+    MEMORY_BASIC_INFORMATION m;
+    while (p < end && VirtualQuery(p, &m, sizeof m)) {
+        if (m.State == MEM_FREE) largest = std::max<std::uint64_t>(largest, m.RegionSize);
+        p = static_cast<char *>(m.BaseAddress) + m.RegionSize;
+    }
+    return largest;
 }
 
 void Device::shutdown()

@@ -261,7 +261,17 @@ checked heap load using the binding table in the launch block.
   the same 317 MiB heap. On Windows, AMD's driver backs host-visible memory
   with pages in the process, mapped or not, so this heap takes 32-bit
   address space: in that benchmark the game's largest free region fell to
-  964 MiB, against 1789 MiB with the heap in device-local memory.
+  964 MiB, against 1789 MiB with the heap in device-local memory. In
+  32-bit processes the heap limit on this path is therefore also capped
+  at half the largest free region of address space once the device exists
+  (after 128 MiB for pinned memory and staging), since growth needs the
+  old and the new heap at once; FluidMark, which is not large-address-
+  aware, starts with 1376 MiB free and gets 624 MiB. The application keeps
+  allocating afterwards (FluidMark's largest free region is 228 MiB once
+  its heap has grown), so a growth can still fail: the limit then drops
+  below the size that failed, and `cuMemGetInfo` stops offering it. The
+  log shows the region at startup (`heap address space`), with each
+  `heap grow`, and on such a failure (`heap limit lowered`).
 - Every operation (upload, fill, copy, dispatch) is recorded into one command
   batch, serialized with full memory barriers, which reproduces CUDA
   default-stream ordering. The batch is submitted only when the host must see

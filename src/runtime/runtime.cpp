@@ -315,6 +315,9 @@ CUresult initialize(State &s)
                 caps.heap_windows, s.options.emulate_warps, caps.maximal_reconvergence, s.options.float_atomic_add,
                 !caps.native_ftz && !s.options.no_ftz_emulation, caps.multiprocessor_count, pxvk::runtime::nvapi_mode());
     if (caps.validation != "off") s.log.write("validation %s", caps.validation.c_str());
+    if (caps.free_address_space)
+        s.log.write("heap address space: largest free %lluMiB, heap limit capped to fit",
+                    static_cast<unsigned long long>(caps.free_address_space >> 20));
     return CUDA_SUCCESS;
 }
 
@@ -370,10 +373,23 @@ CUresult allocate(State &s, std::size_t requested, std::uint32_t alignment, std:
     if (start + size > s.heap_limit) return CUDA_ERROR_OUT_OF_MEMORY;
     std::string error;
     const std::uint64_t heap_before = s.device.heap_size();
-    if (!s.device.ensure_heap(start + size, error)) return failure(s, "heap", error, CUDA_ERROR_OUT_OF_MEMORY);
+    if (!s.device.ensure_heap(start + size, error)) {
+        // A system-memory heap competes with the application for address
+        // space (see Device::initialize): once a growth fails, the limit
+        // stays below it, so cuMemGetInfo no longer offers that memory.
+        if (s.device.caps().heap_system_bytes && start + size - 1 < s.heap_limit) {
+            s.heap_limit = start + size - 1;
+            s.log.write("heap limit lowered to %lluKiB (largest free address space %lluMiB)",
+                        static_cast<unsigned long long>(s.heap_limit >> 10),
+                        static_cast<unsigned long long>(vk::largest_free_address_space() >> 20));
+        }
+        return failure(s, "heap", error, CUDA_ERROR_OUT_OF_MEMORY);
+    }
     if (s.device.heap_size() != heap_before)
-        s.log.write("heap grow %lluKiB -> %lluKiB type=%u", static_cast<unsigned long long>(heap_before >> 10),
-                    static_cast<unsigned long long>(s.device.heap_size() >> 10), s.device.heap_memory_type());
+        s.log.write("heap grow %lluKiB -> %lluKiB type=%u largest_free=%lluMiB",
+                    static_cast<unsigned long long>(heap_before >> 10),
+                    static_cast<unsigned long long>(s.device.heap_size() >> 10), s.device.heap_memory_type(),
+                    static_cast<unsigned long long>(vk::largest_free_address_space() >> 20));
     const std::uint32_t gap_start = s.heap_end;
     s.heap_end = static_cast<std::uint32_t>(start + size);
     if (start > gap_start) add_free(s, gap_start, static_cast<std::uint32_t>(start - gap_start));

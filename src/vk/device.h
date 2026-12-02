@@ -69,6 +69,10 @@ struct Capabilities {
     // (integrated GPUs with under 1 GiB device-local, or
     // PXVK_HEAP_MEMORY=system); 0 when it is device-local.
     std::uint64_t heap_system_bytes = 0;
+    // 32-bit processes with a system-memory heap: the largest free region of
+    // address space when the device was created, which caps
+    // max_heap_bytes (see initialize); 0 otherwise.
+    std::uint64_t free_address_space = 0;
     // Split heap (ptx::CompileOptions::heap_window_shift): used only when
     // maxStorageBufferRange is below 512 MiB (lavapipe, most mobile drivers).
     // Shaders then see the heap as heap_windows descriptors of
@@ -81,6 +85,9 @@ struct Capabilities {
 
 struct Shader;
 struct HostBuffer;
+
+// Largest free region of this process's address space.
+std::uint64_t largest_free_address_space();
 
 struct DispatchShape {
     std::uint32_t grid[3] = {1, 1, 1};

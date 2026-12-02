@@ -155,8 +155,8 @@ compiles, so what is left is tracing games that use them. Unreal Tournament
 its fluid and cloth kernels with `tools/nvcuda-trace` would check them
 bit-exact on NVIDIA, if the 32-bit driver still runs it.
 
-Batman: Arkham Origins (APEX 1.3, charter stage 3) runs on NVIDIA and
-Intel, and 97 native captures of its APEX kernels replay EXACT or ok apart
+Batman: Arkham Origins (APEX 1.3, charter stage 3) runs on NVIDIA, Intel
+and AMD, and 97 native captures of its APEX kernels replay EXACT or ok apart
 from the racy multigrid solver (`compatibility.md`); they are part of the
 regression check (`testing.md`). Assassin's Creed IV, the other stage 3
 title, is not planned: its only GPU PhysX effect is smoke from APEX
@@ -167,6 +167,18 @@ compute-unit count as the SM count (`architecture.md`), 40 on the Radeon
 the 8060S) matches an SM more closely: four 32-lane SIMDs, one pool of
 shared memory and about 2048 resident threads. Run the benchmark there
 with `PXVK_SM_COUNT` at 16, 20 and 40 to see which count suits APEX.
+
+Integrated GPUs whose driver calls only a small carve-out device-local now
+get a system-memory heap, capped to the 32-bit address space
+(`architecture.md`). It has run only forced (`PXVK_HEAP_MEMORY=system`)
+on the Radeon 8060S, whose driver reports 68 GiB device-local. Still to
+do on the Ryzen 7 4800H laptop that needs it (AMD's 2020 driver, 256 MiB
+device-local): an Arkham Origins benchmark, whose log should show
+`total_memory=3518MiB`, the heap growing in system memory and the free
+address space, with GPU APEX on; and `pxvk-heapprobe` at the largest
+carve-out its BIOS offers, to see how that driver splits it, since a
+carve-out of 1 GiB or more avoids the address-space cost only if one
+device-local heap reaches 1 GiB.
 
 pxvk's occupancy answer assumes 2048 threads per SM where the RTX 5070's
 driver reports 1536, but it does not change Arkham Origins' launches: in

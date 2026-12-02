@@ -13,7 +13,7 @@ them per vendor.
 | NVIDIA GeForce RTX 3070 Laptop (Ampere) | — | earlier native reference (`charter.md`) | 32 | |
 | Intel iGPU ("Intel(R) Graphics") | 101.8331, 101.9175 | second GPU in the RTX 5070 laptop | 8, 16, 32 | |
 | Intel UHD | — | earlier test iGPU | 32 (required) | |
-| AMD Radeon 8060S (RDNA 3.5) | 26.8.1–26.11.1 | AMD test laptop, no NVIDIA driver | 32, 64 | Arkham Origins not yet run |
+| AMD Radeon 8060S (RDNA 3.5) | 26.8.1–26.11.2 | AMD test laptop, no NVIDIA driver | 32, 64 | Arkham Origins runs (93.3 fps, 2880×1800, PhysX High) |
 | Mesa lavapipe (software) | Mesa 26.2.6 | fallback paths without a second GPU | 8 (vector width / 32) | `testing.md` |
 
 ## NVIDIA
@@ -145,7 +145,17 @@ them per vendor.
   with any barrier strategy, at 32 or 64 lanes, and the regression check
   gives the same results with maximal reconvergence as before (November
   2026).
-- **Not yet run on AMD hardware:** Arkham Origins.
+- **Memory heaps:** the Radeon 8060S's driver (26.11.2) reports 68 GiB
+  device-local even with the minimum 512 MiB carve-out, so the heap stays
+  device-local. AMD's 2020 driver for a Ryzen 7 4800H reports only the
+  carve-out (two 256 MiB heaps) and 3518 MiB of system memory; there the
+  heap comes from system memory (`architecture.md`). On Windows, AMD
+  backs host-visible memory with pages in the process, mapped or not, so
+  it takes 32-bit address space; device-local memory takes none
+  (`pxvk-heapprobe` measures this).
+- **Arkham Origins** runs its benchmark (December 2026, driver 26.11.2,
+  2880×1800, PhysX High, V-Sync on): 93.3 fps with the heap in
+  device-local memory, 91.6 with `PXVK_HEAP_MEMORY=system`.
 
 ## lavapipe (Mesa software Vulkan)
 
