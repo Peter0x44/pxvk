@@ -272,6 +272,8 @@ checked heap load using the binding table in the launch block.
   below the size that failed, and `cuMemGetInfo` stops offering it. The
   log shows the region at startup (`heap address space`), with each
   `heap grow`, and on such a failure (`heap limit lowered`).
+  [`integrated-gpu-heap.md`](integrated-gpu-heap.md) has the background
+  and measurements.
 - Every operation (upload, fill, copy, dispatch) is recorded into one command
   batch, serialized with full memory barriers, which reproduces CUDA
   default-stream ordering. The batch is submitted only when the host must see

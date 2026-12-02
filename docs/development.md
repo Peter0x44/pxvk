@@ -50,6 +50,7 @@ run the GPU tests.
 | [`compatibility.md`](compatibility.md) | PhysX runtimes, games and what pxvk runs |
 | [`gpus.md`](gpus.md) | tested GPUs, vendor quirks, subgroup sizes and extension support |
 | [`nvidia-32bit-physx.md`](nvidia-32bit-physx.md) | how NVIDIA's driver restores 32-bit PhysX on RTX 50 |
+| [`integrated-gpu-heap.md`](integrated-gpu-heap.md) | why the CUDA heap can come from system memory on integrated GPUs, its 32-bit address-space cost, and the measurements |
 | [`maximal-reconvergence-drivers.md`](maximal-reconvergence-drivers.md) | how Intel's and NVIDIA's compilers implement maximal reconvergence, and why only Intel's is slow |
 | [`roadmap.md`](roadmap.md) | open work |
 | [`charter.md`](charter.md) | goal and scope |
