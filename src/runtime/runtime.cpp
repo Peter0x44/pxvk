@@ -251,6 +251,21 @@ CUresult failure(State &s, const char *what, const std::string &error, CUresult 
     return code;
 }
 
+// Total memory as CUDA reports it: the size of the memory the heap comes
+// from (device-local, or the system heap on integrated GPUs that call only
+// a small carve-out device-local), up to the 3840 MiB the heap may ever
+// use, not the largest heap the device can address. On Intel
+// maxStorageBufferRange is 4 bytes short of 1 GiB, a system-memory heap may
+// be capped below it by the address space, and PhysX 3 GPU (APEX 1.3 in
+// Batman: Arkham Origins) refuses devices under 1 GiB. Free memory
+// (cuMemGetInfo) still follows the heap limit.
+std::uint64_t total_memory(const State &s)
+{
+    const vk::Capabilities &caps = s.device.caps();
+    const std::uint64_t pool = caps.heap_system_bytes ? caps.heap_system_bytes : caps.device_local_bytes;
+    return std::max<std::uint64_t>(s.heap_limit, std::min<std::uint64_t>(pool, 0xF0000000u));
+}
+
 CUresult initialize(State &s)
 {
     if (s.initialized) return s.init_result;
@@ -292,10 +307,11 @@ CUresult initialize(State &s)
         s.device.load_pipeline_cache(s.pipeline_cache_path);
     }
     s.device.set_timing(s.profile);
-    s.log.write("init device=\"%s\" vendor=%04x subgroup=%u native_ftz=%d preserve_denorm=%d subgroup_control=%d warp_subgroup=%u preserve_nan=%d shared=%u heap_limit=%lluMiB heap_memory=%s heap_windows=%u warp_emulation=%d maximal_reconvergence=%d float_atomics=%d ftz_emulation=%d sms=%u nvapi=%s",
+    s.log.write("init device=\"%s\" vendor=%04x subgroup=%u native_ftz=%d preserve_denorm=%d subgroup_control=%d warp_subgroup=%u preserve_nan=%d shared=%u heap_limit=%lluMiB total_memory=%lluMiB heap_memory=%s heap_windows=%u warp_emulation=%d maximal_reconvergence=%d float_atomics=%d ftz_emulation=%d sms=%u nvapi=%s",
                 caps.name.c_str(), caps.vendor_id, caps.subgroup_size, caps.native_ftz, caps.preserve_denorm,
                 caps.subgroup_control, caps.warp_subgroup_size, caps.preserve_nan, caps.max_shared_bytes,
-                static_cast<unsigned long long>(s.heap_limit >> 20), caps.heap_system_bytes ? "system" : "device",
+                static_cast<unsigned long long>(s.heap_limit >> 20),
+                static_cast<unsigned long long>(total_memory(s) >> 20), caps.heap_system_bytes ? "system" : "device",
                 caps.heap_windows, s.options.emulate_warps, caps.maximal_reconvergence, s.options.float_atomic_add,
                 !caps.native_ftz && !s.options.no_ftz_emulation, caps.multiprocessor_count, pxvk::runtime::nvapi_mode());
     if (caps.validation != "off") s.log.write("validation %s", caps.validation.c_str());
@@ -938,16 +954,6 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuDeviceGetName(char *name, int length, CUdevi
     std::strncpy(name, text.c_str(), static_cast<std::size_t>(length));
     name[length - 1] = '\0';
     return CUDA_SUCCESS;
-}
-
-// Total memory as CUDA reports it: the device's memory, up to the 3840 MiB
-// the heap may ever use, not the largest heap the device can address. On
-// Intel maxStorageBufferRange is 4 bytes short of 1 GiB, and PhysX 3 GPU
-// (APEX 1.3 in Batman: Arkham Origins) refuses devices under 1 GiB. Free
-// memory (cuMemGetInfo) still follows the heap limit.
-std::uint64_t total_memory(const State &s)
-{
-    return std::max<std::uint64_t>(s.heap_limit, std::min<std::uint64_t>(s.device.caps().device_local_bytes, 0xF0000000u));
 }
 
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuDeviceTotalMem_v2(size_t *bytes, CUdevice device)

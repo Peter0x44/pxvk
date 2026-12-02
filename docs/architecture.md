@@ -357,11 +357,13 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
   first log line's `sms=`). APEX 1.3 sizes grid-stride launches by it,
   and with 16 its field samplers ran on half the native workgroups (5%
   slower over Batman: Arkham Origins' benchmark). `PXVK_SM_COUNT`
-  overrides it. Total memory (`cuDeviceTotalMem`) is the device's memory
-  up to 3840 MiB, not the heap limit: Intel's `maxStorageBufferRange` is 4
-  bytes short of 1 GiB, and Arkham Origins enables GPU APEX only from
-  1 GiB (`BatmanOrigins.exe`, 0xf46320). Free memory (`cuMemGetInfo`)
-  follows the heap limit. Allocations follow the native
+  overrides it. Total memory (`cuDeviceTotalMem`) is the size of the
+  memory the heap comes from (device-local, or the system heap on the
+  system-memory path) up to 3840 MiB, not the heap limit: Intel's
+  `maxStorageBufferRange` is 4 bytes short of 1 GiB, and Arkham Origins
+  enables GPU APEX only from 1 GiB (`BatmanOrigins.exe`, 0xf46320). The
+  log's `init` line shows it as `total_memory=`. Free memory
+  (`cuMemGetInfo`) follows the heap limit. Allocations follow the native
   driver's alignment (4 KiB, 2 MiB for large blocks): PhysX sub-allocates
   inside a pool and CUDART rejects texture bindings that are not 512-byte
   aligned. New allocations are zeroed, as the native driver's are in
