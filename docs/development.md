@@ -42,6 +42,7 @@ run the GPU tests.
 | Document | Contents |
 |---|---|
 | [`architecture.md`](architecture.md) | design, Vulkan requirements, known limitations |
+| [`accuracy.md`](accuracy.md) | known differences from native CUDA results, their causes, and why they are accepted |
 | [`testing.md`](testing.md) | differential testing, profiling, regression check |
 | [`environment.md`](environment.md) | every environment variable |
 | [`mirrors-edge.md`](mirrors-edge.md) | Mirror's Edge setup, scenes and workloads |
@@ -88,10 +89,12 @@ laptop with no NVIDIA driver.
   Mirror's Edge) compile and pass `spirv-val`. FluidMark's PhysX 2.8.4
   brings 17 different modules, which also run without errors.
 - On NVIDIA, every PTX instruction variant PhysX uses is bit-exact against
-  the native driver, including ptxas-style FMA contraction. Replaying native
+  the native driver, including ptxas-style FMA contraction, except the
+  accepted differences in [`accuracy.md`](accuracy.md) (denormals without
+  `.ftz`, `.rn` division and square roots, `rem.s32`). Replaying native
   kernel captures: 84 of 90 SampleCloth launches and all 112
   SampleParticleFluid launches are bit-exact; the other six are within 4 ULP
-  (see the known limitations in [`architecture.md`](architecture.md)).
+  (see [`accuracy.md`](accuracy.md)).
 - Other GPUs differ from NVIDIA by 1–2 ULP in the hardware `rcp`, `rsqrt`
   and `sqrt` approximations.
 - Mesa's lavapipe (software Vulkan) runs everything through the fallbacks

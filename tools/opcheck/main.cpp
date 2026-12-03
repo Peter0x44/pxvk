@@ -372,6 +372,12 @@ const Variant kVariants[] = {
     {"mad.lo.s32 {d}, {a}, {b}, {c};", 'i', "iii"},
     {"mul24.lo.u32 {d}, {a}, {b};", 'i', "ii"},
     {"mul24.lo.s32 {d}, {a}, {b};", 'i', "ii"},
+    {"div.s32 {d}, {a}, {b};", 'i', "ii"},
+    {"rem.s32 {d}, {a}, {b};", 'i', "ii"},
+    {"div.u32 {d}, {a}, {b};", 'i', "ii"},
+    {"rem.u32 {d}, {a}, {b};", 'i', "ii"},
+    {"rcp.rn.f32 {d}, {a};", 'f', "f"},
+    {"sqrt.rn.f32 {d}, {a};", 'f', "f"},
     // %clock varies by design; check that reading it compiles and runs.
     {"mov.u32 %i5, %clock; and.b32 %i6, %i5, 0; or.b32 {d}, %i6, {a};", 'i', "i"},
     {"mul.wide.s16 {d}, {a}, {b};", 'i', "hh"},

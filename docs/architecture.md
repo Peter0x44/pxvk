@@ -427,53 +427,13 @@ behaves like a mobile driver: a 128 MiB storage range and 8-lane subgroups.
 
 ## Known limitations
 
-- `div.rn`/`sqrt.rn` are not correctly rounded (Vulkan precision); PhysX
-  does not use them.
-- On NVIDIA, f32 arithmetic without `.ftz` (`add`, `sub`, `mul`, `fma`)
-  flushes denormals where CUDA keeps them: the Vulkan driver flushes by
-  default and has no `DenormPreserve`. PhysX 2.x and 3.x use such
-  instructions only for integer-to-float conversions, which are unaffected;
-  APEX Particles and Turbulence use them throughout, so their results can
-  differ from native for values around 10^-38.
+- Results that differ from native CUDA (denormals on NVIDIA, `.rn`
+  rounding, NVIDIA's `rem.s32`, approximation units, float atomics,
+  racy kernels, unfused products in SampleCloth) are listed in
+  [`accuracy.md`](accuracy.md), with their causes and why each is accepted.
 - `%clock` reads the subgroup clock of `VK_KHR_shader_clock` and is 0 on
   devices without it. Only PhysX 2.7.5 uses it, to seed the random numbers
   of fluid force fields, which differ between runs natively too.
-- Float atomic add (`atom`/`red .add.f32`) rounds to nearest and, in
-  global memory, flushes subnormals as NVIDIA does, both with the native
-  Vulkan float atomic (where available, global memory only) and with the
-  compare-and-swap loop (opcheck exact on NVIDIA and Intel, with
-  `PXVK_NO_FLOAT_ATOMICS` forcing the loop). The exception is the native
-  atomic on newer Intel iGPUs: it keeps a subnormal already in memory, where
-  the native driver flushes it, so one opcheck variant differs there. This is
-  accepted: only a stored value of about 10^-38 is affected, and the next
-  `.ftz` instruction reading it flushes it anyway. The `DenormFlushToZero`
-  execution mode pxvk sets on Intel does not reach the atomic. AMD's native
-  atomic (Radeon 8060S) flushes it like NVIDIA, and the compare-and-swap
-  loop is exact there too (opcheck's CPU reference). In shared memory NVIDIA keeps subnormal inputs and pxvk flushes
-  them (NVIDIA's Vulkan driver cannot preserve subnormals). PhysX 2.8.4's
-  cloth normal kernels start shared sums at 0 and add only flushed values,
-  and opcheck shows that pattern bit-exact; they could differ only if a
-  partial sum cancelled to a subnormal and a later addend were near
-  10^-38, which would need triangle edges around 10^-15. Accumulation
-  order follows thread scheduling, natively too, so these kernels are not
-  bit-exact against native in practice.
-- On non-NVIDIA GPUs `rcp`/`rsqrt`/`sqrt` differ from NVIDIA hardware by
-  1–2 ULP; iterative solvers amplify this into small numerical drift.
-- APEX 1.3's `TurbulenceFS_Multigrid8x8x8Solve` updates cells in shared
-  memory and reads neighbouring ones without a barrier between (a
-  red/black Gauss-Seidel step without one between the colours), so its
-  results depend on thread timing and differ between replays of the same
-  capture; it cannot be bit-exact.
-- Results are not yet fully 1:1 with native on NVIDIA: every instruction
-  variant is bit-exact, but 2 of 90 replayed SampleCloth launches
-  (`UberSolver`, scene 5) differ by ≤ 4 ULP in some words. These kernels
-  use no atomics; the cause is ptxas leaving some products unfused for
-  reasons no structural rule found so far explains (in one x/y/z triple
-  of identical `sub`s it fuses x and y but not z, which accounts for about
-  a fifth of the difference). In a full sweep only SampleCloth scene 5
-  differs from native (under 0.1% of the pixels); every other cloth scene
-  and all SampleParticleFluid scenes are pixel-identical. Starting point:
-  replay the "ok" cloth captures (launches 6643 and 6646).
 - 64-wide subgroups are tested only on RDNA with `PXVK_SUBGROUP_SIZE=64`,
   not on GCN hardware. The captured warp-synchronous launches (radix sort
   and scan, blocks of 128 and 256 threads) fill whole subgroups; blocks

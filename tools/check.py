@@ -118,11 +118,18 @@ def main():
                 failures.append(f"opcheck {device}: {reason}")
                 continue
             differing = [l for l in r.stdout.splitlines() if "mismatches" in l or "failed" in l]
-            # div.rn (unused by PhysX) is not correctly rounded in Vulkan. On
-            # non-NVIDIA hardware the approximation units (rcp/rsqrt/sqrt and
-            # div.full/div.approx built on rcp) legitimately differ by a few ULP.
+            # The accepted differences in docs/accuracy.md: .rn division and
+            # square roots are not correctly rounded in Vulkan; on NVIDIA,
+            # instructions without .ftz flush denormals and the driver's
+            # OpSRem is wrong for negative operands. On other hardware the
+            # approximation units (rcp/rsqrt/sqrt and div.full/div.approx
+            # built on rcp) differ by a few ULP, and the native float atomic
+            # of newer Intel iGPUs keeps a subnormal in memory.
             nvidia = "NVIDIA" in r.stdout.splitlines()[0] if r.stdout else False
-            allowed = ("div.rn.f32",) if nvidia else ("div.rn.f32", "div.full", "div.approx", "rcp.approx", "rsqrt.approx", "sqrt.approx")
+            rounding = ("div.rn.f32", "rcp.rn.f32", "sqrt.rn.f32")
+            allowed = rounding + (("add.f32", "mul.f32", "rem.s32") if nvidia else (
+                "div.full", "div.approx", "rcp.approx", "rsqrt.approx", "sqrt.approx",
+                "st.global.f32 [%r8+12], {a}; atom.global.add.f32"))
             unexpected = [l for l in differing if not l.startswith(allowed) or "failed" in l]
             print(f"  {device or 'default'}: {len(differing)} differing variant(s), {len(unexpected)} unexpected")
             failures += [f"opcheck {device}: {l}" for l in unexpected]
