@@ -82,8 +82,12 @@ All four parts apply only to integrated GPUs.
    `create_buffer` takes a memory-type mask; `ensure_heap` tries that
    heap's types the host does not cache first (the heap is never mapped,
    and the GPU then does not snoop CPU caches), then any of its types.
-   Only types the driver allows for the buffer are tried, which leaves out
-   AMD's device-coherent types (they need a feature pxvk does not enable).
+   Only types the driver allows for the heap buffer are used, which leaves
+   out AMD's device-coherent types (they need a feature pxvk does not
+   enable). This is checked with a throwaway buffer once the device exists:
+   if no type of the system heap is allowed, the heap stays device-local,
+   with device-local limits and total memory, instead of promising memory
+   it cannot allocate.
    On both laptops this is type 1, plain host-visible coherent memory.
 2. **Report the heap's memory as total memory.** `cuDeviceTotalMem` is the
    size of the memory the heap comes from: the system heap on this path

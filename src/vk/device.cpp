@@ -21,6 +21,9 @@ constexpr VkDeviceSize kLaunchRingBytes = 1u << 20;
 constexpr VkDeviceSize kStagingInitialBytes = 16u << 20;
 constexpr std::uint32_t kMaxTimedDispatches = 4096;
 constexpr std::uint32_t kSpecHeapBase = 4;
+// Usage of the CUDA heap buffer (Device::ensure_heap).
+constexpr VkBufferUsageFlags kHeapUsage =
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
 struct Buffer {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -975,10 +978,14 @@ bool Device::initialize(int index, std::string &error)
     }
     // One allocation, leaving headroom for the application's own rendering;
     // 32-bit device pointers end at 4 GiB, minus space for the guard region.
-    c.max_heap_bytes = std::min<std::uint64_t>({c.max_heap_bytes, heap_budget, 0xF0000000u});
-    if (maintenance3.maxMemoryAllocationSize)
-        c.max_heap_bytes = std::min<std::uint64_t>(c.max_heap_bytes, maintenance3.maxMemoryAllocationSize);
-    c.max_heap_bytes &= ~std::uint64_t{3}; // vkCmdFillBuffer sizes are multiples of 4
+    const std::uint64_t range_limit = c.max_heap_bytes;
+    const auto heap_limit = [&](std::uint64_t budget) {
+        std::uint64_t limit = std::min<std::uint64_t>({range_limit, budget, 0xF0000000u});
+        if (maintenance3.maxMemoryAllocationSize)
+            limit = std::min<std::uint64_t>(limit, maintenance3.maxMemoryAllocationSize);
+        return limit & ~std::uint64_t{3}; // vkCmdFillBuffer sizes are multiples of 4
+    };
+    c.max_heap_bytes = heap_limit(heap_budget);
 
     std::uint32_t family_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(d.physical, &family_count, nullptr);
@@ -1069,6 +1076,32 @@ bool Device::initialize(int index, std::string &error)
     }
     volkLoadDevice(d.device);
     vkGetDeviceQueue(d.device, d.family, 0, &d.queue);
+
+    // A system-memory heap needs a type of that heap that the driver allows
+    // for the heap buffer; buffers with the same usage allow the same types
+    // whatever their size. Without one the heap stays device-local, with
+    // device-local limits, rather than promising memory it cannot allocate.
+    if (d.heap_types) {
+        VkBufferCreateInfo probe_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        probe_info.size = 4;
+        probe_info.usage = kHeapUsage;
+        probe_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VkBuffer probe = VK_NULL_HANDLE;
+        std::uint32_t allowed = 0;
+        if (vkCreateBuffer(d.device, &probe_info, nullptr, &probe) == VK_SUCCESS) {
+            VkMemoryRequirements requirements;
+            vkGetBufferMemoryRequirements(d.device, probe, &requirements);
+            allowed = requirements.memoryTypeBits;
+            vkDestroyBuffer(d.device, probe, nullptr);
+        }
+        d.heap_types &= allowed;
+        d.heap_uncached_types &= allowed;
+        if (!d.heap_types) {
+            d.heap_uncached_types = 0;
+            c.heap_system_bytes = 0;
+            c.max_heap_bytes = heap_limit(c.device_local_bytes * 3 / 4);
+        }
+    }
 
     VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -1226,16 +1259,14 @@ bool Device::ensure_heap(std::uint64_t bytes, std::string &error)
     const VkDeviceSize needed = round(bytes);
     VkDeviceSize size = std::max(needed, round(d.heap.size + d.heap.size / 4));
     if (!d.submit_and_wait(error)) return false;
-    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     // Device-local memory, or in system memory (see initialize) a type the
     // host does not cache, as the heap is never mapped and the GPU then need
-    // not snoop CPU caches, else any type of that heap. Only types the
-    // driver allows for this buffer are tried.
+    // not snoop CPU caches, else any type of that heap. initialize kept only
+    // the types the driver allows for the heap buffer.
     const auto allocate = [&](VkDeviceSize n, Buffer &out) {
-        if (!d.heap_types) return d.create_buffer(n, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, out, error);
-        return d.create_buffer(n, usage, 0, 0, out, error, 0, d.heap_uncached_types) ||
-               d.create_buffer(n, usage, 0, 0, out, error, 0, d.heap_types);
+        if (!d.heap_types) return d.create_buffer(n, kHeapUsage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, out, error);
+        return (d.heap_uncached_types && d.create_buffer(n, kHeapUsage, 0, 0, out, error, 0, d.heap_uncached_types)) ||
+               d.create_buffer(n, kHeapUsage, 0, 0, out, error, 0, d.heap_types);
     };
     Buffer grown;
     if (!allocate(size, grown)) {

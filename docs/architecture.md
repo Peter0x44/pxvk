@@ -251,14 +251,16 @@ checked heap load using the binding table in the launch block.
   device-local, up to half of it (`PXVK_HEAP_MEMORY=system` forces this on
   any integrated GPU). It may use only that heap's memory types, uncached
   ones first: the heap is never mapped, and the GPU then does not snoop CPU
-  caches. Only types the driver allows for the buffer are tried; AMD's
-  device-coherent types (a feature pxvk does not enable) are not allowed on
-  the 8060S's driver, and both AMD drivers seen list them after the plain
-  types. The Radeon 8060S's driver reports 68 GiB device-local even with
-  a 512 MiB carve-out, so it never takes this path by itself; forced, it
-  runs FluidMark as fast as from device-local memory, and Batman: Arkham
-  Origins' benchmark (2880×1800, PhysX High) at 91.6 against 93.3 fps with
-  the same 317 MiB heap. On Windows, AMD's driver backs host-visible memory
+  caches. Only types the driver allows for the heap buffer are used, checked
+  once the device exists; if the system heap has none, the heap stays
+  device-local with device-local limits. AMD's device-coherent types (a
+  feature pxvk does not enable) are not allowed on the 8060S's driver, and
+  both AMD drivers seen list them after the plain types. The Radeon 8060S's
+  driver reports 68 GiB device-local even with a 512 MiB carve-out, so it
+  never takes this path by itself; forced, it runs FluidMark as fast as
+  from device-local memory, and Batman: Arkham Origins' benchmark
+  (2880×1800, PhysX High) at 91.6 against 93.3 fps with the same 317 MiB
+  heap. On Windows, AMD's driver backs host-visible memory
   with pages in the process, mapped or not, so this heap takes 32-bit
   address space: in that benchmark the game's largest free region fell to
   964 MiB, against 1789 MiB with the heap in device-local memory. In
