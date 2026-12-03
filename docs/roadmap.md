@@ -1,7 +1,8 @@
 # Roadmap
 
-Open work in priority order. Known numerical and performance limitations of
-the current design are listed at the end of `docs/architecture.md`.
+Open work in priority order. Known differences from native results are
+listed in `docs/accuracy.md`, other limitations of the current design at
+the end of `docs/architecture.md`.
 
 ## Correctness
 
@@ -95,7 +96,7 @@ Two of 90 replayed SampleCloth launches (`UberSolver`, scene 5) differ from
 native by ≤ 4 ULP, and SampleCloth scene 5 ends with under 0.1% of its
 pixels different; every other SampleCloth and SampleParticleFluid scene is
 pixel-identical to native. The cause is ptxas leaving some products unfused
-without a structural reason found so far (`docs/architecture.md`).
+without a structural reason found so far (`docs/accuracy.md`).
 
 ### 7. Performance
 
@@ -158,7 +159,10 @@ bit-exact on NVIDIA, if the 32-bit driver still runs it.
 Batman: Arkham Origins (APEX 1.3, charter stage 3) runs on NVIDIA, Intel
 and AMD, and 97 native captures of its APEX kernels replay EXACT or ok apart
 from the racy multigrid solver (`compatibility.md`); they are part of the
-regression check (`testing.md`). Assassin's Creed IV, the other stage 3
+regression check (`testing.md`). It needs neither graphics interop nor
+GRB: the game leaves APEX destruction's GRB disabled, so the GRB runtime's
+missing instructions (texture objects, `bfind`, `.f64`) have no target
+(`compatibility.md`). Assassin's Creed IV, the other stage 3
 title, is not planned: its only GPU PhysX effect is smoke from APEX
 Particles and Turbulence, the modules Arkham Origins already exercises,
 and no copy is available for testing. On AMD pxvk reports the

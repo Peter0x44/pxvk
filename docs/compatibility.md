@@ -38,7 +38,7 @@ passes `spirv-val`; it does not mean the results were compared with native.
 | APEX Particles x86 | 20 modules | 68 of 69 kernels compile; never run | `madc.hi.u32` (IOFX mesh output) |
 | APEX Turbulence x86 | 9 modules | 43 of 45 kernels compile; never run | two double-to-float grid copies load `.f64` |
 | `Engine\4F8D3BB436C7`: PhysX 2.8.4.9 core, APEX 1.3.0.4 Particles and TurbulenceFS (CHECKED builds), `PhysX3GpuCHECKED_x86` | 17 + 14 + 9 + 1 modules | **runs in Batman: Arkham Origins**; 190 of 193 kernels compile | `madc.hi.u32` (IOFX mesh output) and two double-to-float grid copies, none launched natively |
-| GRB x86 (`GRB_1_x86`, GPU rigid bodies) | 22 modules | 155 of 222 kernels compile; never run | texture objects (65 kernels), `bfind`, `.f64` |
+| GRB x86 (`GRB_1_x86`, GPU rigid bodies; `Engine\07022E82A068`) | 22 modules | 155 of 222 kernels compile; never run, and not needed: Batman: Arkham Origins' destruction module names this folder but the game leaves GRB disabled (below); The Bureau: XCOM Declassified may use its own copy (unverified) | texture objects (65 kernels), `bfind`, `.f64` |
 | 64-bit: `PhysXCore64` 2.8.3, `PhysX3Gpu_x64` 3.3.1.4 | 64-bit pointers | later (charter stage 4) | a 64-bit pxvk |
 
 The whole 2.7/2.8 family compiles: all 17 GPU runtimes, 1,824 kernels,
@@ -255,10 +255,24 @@ An earlier pair measured in a slower power state gave 84 native against
 benchmark with `PXVK_CAPTURE_KERNEL`) replay 90 EXACT and 5 ok on
 NVIDIA, 89 EXACT and 6 ok on Intel. The other 2 are
 `TurbulenceFS_Multigrid8x8x8Solve`, which races by design and differs
-between replays (`architecture.md`). They are part of the regression check
+between replays (`accuracy.md`). They are part of the regression check
 (`testing.md`). On the Intel iGPU (PhysX there,
 rendering on the RTX 5070) the tester saw the same smoke and steam as on
 NVIDIA.
+
+The game never uses GRB (GPU rigid bodies), although it could. Its own
+`APEX_DestructibleCHECKED_x86.dll` names the update folder of the System
+Software's `GRB_1_x86.dll` (`Engine\07022E82A068`, a GRB build with PTX),
+but the Destructible module loads GRB only from its `init`, and only when
+the module parameter `gpuRigidBodySettings.gpuDeviceOrdinal` is not -1
+(the documented default, "disable GRB entirely"; at `0x10077513`, -2 and
+-3 pick the default GPU, other negative values skip GRB).
+`BatmanOrigins.exe` (at `0xb0bf7b`) creates the module, takes its default
+parameters and passes them to `init` unchanged, and contains none of the
+module parameters' names, so it cannot set them by name elsewhere. Its
+only GRB setting, `GrbVolumeLimit`, is a per-asset destructible property.
+The native benchmark trace agrees: no GRB module and no `Grb*` kernel
+among 94 modules and 78 kernels (December 2026).
 
 It also runs under Wine on Linux (November 2026: Arch Linux, Wine 11.23,
 NVIDIA 620.73.04, the same laptop and Windows install copied over; setup in

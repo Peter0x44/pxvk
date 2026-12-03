@@ -57,8 +57,11 @@ them). Stages are taken on one at a time, in this order:
    graphics interop: APEX copies its particle output to the host. It
    needed `vote.ballot`, `cvt.sat`, `.surfref` declarations, float
    comparisons against double constants and pinned memory without device
-   mapping. Other games may still need interop; native traces must show
-   it first. Intended approach:
+   mapping. GRB turned out not to be needed: the System Software's 32-bit
+   GRB is an update for Arkham Origins' APEX destruction, which the game
+   leaves disabled (December 2026, `docs/compatibility.md`), and no other
+   32-bit game is known to use it. Other games may still need interop;
+   native traces must show it first. Intended approach:
    under DXVK, run pxvk's work on DXVK's own Vulkan device (its interop
    interfaces, `IDXGIVkInteropDevice` and `ID3D9VkInteropDevice`, expose the
    device and a submission-queue lock), so registered D3D resources are
