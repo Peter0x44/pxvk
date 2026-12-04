@@ -79,7 +79,7 @@ them). Stages are taken on one at a time, in this order:
    need a small DXVK addition. Without DXVK, fall back to a host round
    trip: on unmap, download the data and write it through the D3D API
    (particle buffers are small).
-4. **Later: 64-bit.** A 64-bit pxvk for 64-bit GPU PhysX games (Batman:
+4. **Now (from December 2026): 64-bit.** A 64-bit pxvk for 64-bit GPU PhysX games (Batman:
    Arkham Knight, the Metro Redux games, ...), which only matters on
    non-NVIDIA hardware. Their PTX uses 64-bit pointers, which the current
    design (a device pointer is a 32-bit offset into one buffer) does not
@@ -89,7 +89,10 @@ them). Stages are taken on one at a time, in this order:
    `tools/nvcuda-trace` and a native trace of Arkham Knight. Whether Metro
    Exodus's Advanced PhysX uses the GPU is unknown (a review and forum
    posts say CPU only, unconfirmed); its install (a PhysX GPU DLL) or a
-   native trace would tell.
+   native trace would tell. The stage was chosen after stage 3 closed, and
+   pxvk 2.0.0 announced it for the next release. nanofuxion's experimental
+   `x64` branch (a 64-bit build tried with the FleX demo, without native
+   traces; not merged) may help, but the stage still starts with traces.
 5. **Later: NVIDIA FleX.** GPU PhysX in games largely ended around
    2015–2016 with Arkham Knight; the newer NVIDIA simulation in games is
    FleX, a separate particle-based library: Fallout 4's weapon debris
@@ -119,10 +122,9 @@ warp size remains 32.
 
 ## Out of scope
 
-With the first three stages done and none started after them (December
-2026), out of scope until a later stage is chosen or a target workload
-requires them: later-stage items above (64-bit, FleX, games' own CUDA
-effects), and anything no traced 32-bit game uses (D3D/OpenGL–CUDA
+Out of scope for the current stage (64-bit) until a target workload
+requires them or the stage changes: later-stage items above (FleX, games'
+own CUDA effects), and anything no traced game uses (D3D/OpenGL–CUDA
 graphics interop, GRB, f64 arithmetic).
 
 Out of scope for good: CUDA applications that are not games (Blender,

@@ -39,7 +39,7 @@ passes `spirv-val`; it does not mean the results were compared with native.
 | APEX Turbulence x86 | 9 modules | 43 of 45 kernels compile; never run | two double-to-float grid copies load `.f64` |
 | `Engine\4F8D3BB436C7`: PhysX 2.8.4.9 core, APEX 1.3.0.4 Particles and TurbulenceFS (CHECKED builds), `PhysX3GpuCHECKED_x86` | 17 + 14 + 9 + 1 modules | **runs in Batman: Arkham Origins**; 190 of 193 kernels compile | `madc.hi.u32` (IOFX mesh output) and two double-to-float grid copies, none launched natively |
 | GRB x86 (`GRB_1_x86`, GPU rigid bodies; `Engine\07022E82A068`) | 22 modules | 155 of 222 kernels compile; never run, and not needed: Batman: Arkham Origins' destruction module names this folder but the game leaves GRB disabled (below); The Bureau: XCOM Declassified may use its own copy (unverified) | texture objects (65 kernels), `bfind`, `.f64` |
-| 64-bit: `PhysXCore64` 2.8.3, `PhysX3Gpu_x64` 3.3.1.4 | 64-bit pointers | later (charter stage 4) | a 64-bit pxvk |
+| 64-bit: `PhysXCore64` 2.8.3, `PhysX3Gpu_x64` 3.3.1.4 | 64-bit pointers | charter stage 4, the current one | a 64-bit pxvk |
 
 The whole 2.7/2.8 family compiles: all 17 GPU runtimes, 1,824 kernels,
 every one passing `spirv-val` (October 2026). The last gaps were float

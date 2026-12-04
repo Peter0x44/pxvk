@@ -5,10 +5,11 @@
   `docs/roadmap.md` lists open work. The README is for players: keep it
   non-technical.
 - Target GPU PhysX, not general CUDA. The charter orders the work in
-  stages. The first three, Mirror's Edge on 2.8.0, the rest of 32-bit
-  PhysX 2.x, and 32-bit PhysX 3.x with APEX (Batman: Arkham Origins), are
-  done. The next, 64-bit, has not been started: do not begin it, or any
-  later stage, until the user decides to.
+  stages; the current one is 64-bit (from December 2026), starting with a
+  64-bit native tracer and a native trace of Batman: Arkham Knight. The
+  first three, Mirror's Edge on 2.8.0, the rest of 32-bit PhysX 2.x, and
+  32-bit PhysX 3.x with APEX (Batman: Arkham Origins), are done. Do not
+  silently move to a later stage.
 - Prefer evidence from traces, captures and real PhysX/PTX workloads over
   speculative generality. Cite concrete source files and functions.
 - Keep tasks small and independently testable.

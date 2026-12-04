@@ -4,6 +4,20 @@ Open work in priority order. Known differences from native results are
 listed in `docs/accuracy.md`, other limitations of the current design at
 the end of `docs/architecture.md`.
 
+## Current stage: 64-bit (charter stage 4)
+
+Chosen in December 2026, after stage 3, and announced with pxvk 2.0.0 for
+the next release. As the charter says, it starts with traces, not code:
+
+- a 64-bit build of `tools/nvcuda-trace`;
+- a native trace of Batman: Arkham Knight, to see its PTX (64-bit
+  pointers), the runtimes it loads and any graphics interop;
+- then the design for 64-bit device pointers, which the current one (a
+  32-bit offset into one buffer) cannot express.
+
+nanofuxion's experimental `x64` branch (a 64-bit build tried with the FleX
+demo, not merged) is a reference, not a starting point to merge.
+
 ## Correctness
 
 ### 1. Rare nondeterminism in SampleCloth scene 2 (not reproduced)
