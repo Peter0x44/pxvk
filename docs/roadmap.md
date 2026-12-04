@@ -162,7 +162,13 @@ from the racy multigrid solver (`compatibility.md`); they are part of the
 regression check (`testing.md`). It needs neither graphics interop nor
 GRB: the game leaves APEX destruction's GRB disabled, so the GRB runtime's
 missing instructions (texture objects, `bfind`, `.f64`) have no target
-(`compatibility.md`). Assassin's Creed IV, the other stage 3
+(`compatibility.md`). Stage 3 is closed (December 2026); what it left
+out, for a game that turns out to need it: GRB (a possible test bed is
+UDK from February 2011 on, which ships APEX 1.1 with `GRB_1_x86.dll` and
+can enable GRB in its config, untested), Arkham Origins' three
+non-compiling kernels (IOFX mesh output, two double-to-float grid
+copies; never launched natively), and the other 32-bit PhysX 3.3 runtime
+(`atom.global.inc.u32` in `simulateCloths`). Assassin's Creed IV, the other stage 3
 title, is not planned: its only GPU PhysX effect is smoke from APEX
 Particles and Turbulence, the modules Arkham Origins already exercises,
 and no copy is available for testing. On AMD pxvk reports the

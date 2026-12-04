@@ -47,7 +47,7 @@ them). Stages are taken on one at a time, in this order:
    closed with Borderlands 2, Batman: Arkham City and Unreal Tournament 3
    running; a 2.8.4 game with GPU cloth normals (Alice, Mafia II Classic)
    and a 2.7.5 game were not traced.
-3. **Now: 32-bit PhysX 3.x and APEX.** The GPU runtime of the late 32-bit
+3. **Done (December 2026): 32-bit PhysX 3.x and APEX.** The GPU runtime of the late 32-bit
    titles (Batman: Arkham Origins; Assassin's Creed IV is not planned, as
    its only effect, APEX smoke, uses the same modules), APEX
    Particles/Turbulence and GPU rigid bodies (GRB), plus whatever graphics
@@ -60,9 +60,19 @@ them). Stages are taken on one at a time, in this order:
    mapping. GRB turned out not to be needed: the System Software's 32-bit
    GRB is an update for Arkham Origins' APEX destruction, which the game
    leaves disabled (December 2026, `docs/compatibility.md`), and no other
-   32-bit game is known to use it. Other games may still need interop;
-   native traces must show it first. Intended approach:
-   under DXVK, run pxvk's work on DXVK's own Vulkan device (its interop
+   32-bit game is known to use it.
+
+   The stage was closed with Arkham Origins running on NVIDIA, Intel and
+   AMD, its 97 native APEX captures in the regression check, and its
+   accepted differences from native recorded (`docs/accuracy.md`). Left
+   out, with no known game needing them: GRB (155 of 222 kernels compile;
+   texture objects, `bfind` and `.f64` are missing), the three kernels of
+   Arkham Origins' runtime that do not compile and are never launched
+   (IOFX mesh output, two double-to-float grid copies), the other 32-bit
+   PhysX 3.3 runtime (`PhysX3Gpu_x86` beside non-CHECKED APEX, never run;
+   its `simulateCloths` needs `atom.global.inc.u32`), and graphics
+   interop. Interop is needed only once a native trace shows it. Intended
+   approach then: under DXVK, run pxvk's work on DXVK's own Vulkan device (its interop
    interfaces, `IDXGIVkInteropDevice` and `ID3D9VkInteropDevice`, expose the
    device and a submission-queue lock), so registered D3D resources are
    directly usable Vulkan buffers; exposing a D3D buffer's `VkBuffer` may
@@ -109,10 +119,11 @@ warp size remains 32.
 
 ## Out of scope
 
-Out of scope for the current stage (32-bit PhysX 3.x and APEX) until a
-target workload requires them or the stage changes: later-stage items above
-(64-bit, games' own CUDA effects), and within the stage anything no traced
-game uses (D3D/OpenGL–CUDA graphics interop, GRB, f64 arithmetic).
+With the first three stages done and none started after them (December
+2026), out of scope until a later stage is chosen or a target workload
+requires them: later-stage items above (64-bit, FleX, games' own CUDA
+effects), and anything no traced 32-bit game uses (D3D/OpenGL–CUDA
+graphics interop, GRB, f64 arithmetic).
 
 Out of scope for good: CUDA applications that are not games (Blender,
 compute and machine-learning software), and general CUDA support beyond
