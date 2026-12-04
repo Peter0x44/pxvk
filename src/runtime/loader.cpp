@@ -29,6 +29,7 @@
 
 #include "inject.h"
 #include "runtime.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <cstring>
@@ -258,13 +259,11 @@ VOID CALLBACK on_dll_notification(ULONG reason, const void *raw, void *)
     if (sets) patch_imports(data->base, sets);
 }
 
-bool switch_off(const wchar_t *variable)
+// A switch that is on unless set to 0, off, false or no (settings.h).
+bool switch_off(const char *name)
 {
-    wchar_t value[16]{};
-    const DWORD length = GetEnvironmentVariableW(variable, value, static_cast<DWORD>(std::size(value)));
-    if (length == 0 || length >= std::size(value)) return false;
-    return _wcsicmp(value, L"0") == 0 || _wcsicmp(value, L"off") == 0 || _wcsicmp(value, L"false") == 0 ||
-           _wcsicmp(value, L"no") == 0;
+    const std::string value = settings::get(name);
+    return !value.empty() && !settings::flag(name);
 }
 
 } // namespace
@@ -273,7 +272,7 @@ void install_driver_redirect(HMODULE self)
 {
     g_self = self;
     GetModuleFileNameW(self, g_module_path, static_cast<DWORD>(std::size(g_module_path)));
-    if (!switch_off(L"PXVK_CHILDREN")) {
+    if (!switch_off("PXVK_CHILDREN")) {
         // kernelbase.dll implements CreateProcess (Windows 7 and later);
         // kernel32's exports only jump through its own, patched, imports.
         HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
@@ -285,9 +284,7 @@ void install_driver_redirect(HMODULE self)
     std::wmemcpy(g_nvapi_path, g_module_path, std::size(g_nvapi_path));
     if (wchar_t *slash = std::wcsrchr(g_nvapi_path, L'\\'))
         lstrcpynW(slash + 1, L"pxvk-nvapi.dll", static_cast<int>(std::size(g_nvapi_path) - (slash + 1 - g_nvapi_path)));
-    wchar_t mode[16]{};
-    const DWORD mode_length = GetEnvironmentVariableW(L"PXVK_NVAPI", mode, static_cast<DWORD>(std::size(mode)));
-    if (mode_length > 0 && mode_length < std::size(mode) && _wcsicmp(mode, L"system") == 0)
+    if (_stricmp(settings::get("PXVK_NVAPI").c_str(), "system") == 0)
         g_nvapi_mode = "system";
     else if (GetFileAttributesW(g_nvapi_path) == INVALID_FILE_ATTRIBUTES)
         g_nvapi_mode = "missing";

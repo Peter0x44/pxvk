@@ -7,8 +7,9 @@ Creates OUT/NAME/ and OUT/NAME.zip containing:
 
   pxvk-launch.exe, nvcuda.dll, pxvk-nvapi.dll   from the build directory
   pxvk-heapprobe.exe  Vulkan memory against the address space, for reports
-  game-folder/       dinput8.dll (the proxy) with nvcuda.dll and
-                     pxvk-nvapi.dll, to copy into a game's folder
+  pxvk.ini           settings template, all commented out (src/settings/pxvk.ini)
+  game-folder/       dinput8.dll (the proxy) with nvcuda.dll, pxvk-nvapi.dll
+                     and pxvk.ini, to copy into a game's folder
   README.md          docs/install.md (the tester guide)
   environment.md     docs/environment.md
   mirrors-edge.md    docs/mirrors-edge.md
@@ -123,6 +124,10 @@ def main():
         text = (ROOT / "docs" / document).read_text(encoding="utf-8")
         (target / packaged).write_text(package_markdown(text), encoding="utf-8", newline="\n")
     (target / "run-mirrors-edge.cmd").write_bytes(LAUNCHER.encode("ascii"))
+    # The settings template, with Windows line ends for Notepad.
+    template = (ROOT / "src" / "settings" / "pxvk.ini").read_text(encoding="utf-8").replace("\n", "\r\n")
+    for folder in (target, target / "game-folder"):
+        (folder / "pxvk.ini").write_bytes(template.encode("utf-8"))
     for license_file in ("LICENSE-MIT", "LICENSE-APACHE"):
         shutil.copy2(ROOT / license_file, target / license_file)
 

@@ -1,8 +1,28 @@
-# Environment variables
+# Settings and environment variables
 
-This is every environment variable read by pxvk and its tools. Set them in
-the shell that starts `pxvk-launch.exe` (PowerShell: `$env:NAME = "value"`,
-`cmd.exe`: `set NAME=value`). The launched application inherits them.
+This is every setting read by pxvk and its tools. Each is an environment
+variable; set it in the shell that starts `pxvk-launch.exe` (PowerShell:
+`$env:NAME = "value"`, `cmd.exe`: `set NAME=value`), and the launched
+application inherits it.
+
+The runtime's settings (the two runtime tables below and the capture
+variables pxvk reads) can also go in a `pxvk.ini`, one `NAME = value` per
+line, in two places:
+
+- next to `nvcuda.dll` (with `pxvk-launch.exe`, its folder): for every
+  application pxvk runs in;
+- next to the application's executable: for that application only, over
+  the first.
+
+An environment variable overrides both files. In a `pxvk.ini`, lines
+starting with `;` or `#` are comments, a comment may also follow a value
+after a space, values may be quoted, and relative paths (`PXVK_LOG`,
+`PXVK_CACHE_DIR`, `PXVK_CAPTURE_DIR`, `PXVK_DUMP_SPIRV`) are relative to the
+file's folder. The file is UTF-8. Sections (`[...]`) are not supported, and
+an unknown name is ignored with a warning in the log. The log's first lines
+name the files read and every setting in use with its source. The tools
+(`pxvk-replay`, `pxvk-opcheck`, ...), the harness, the frame logger and the
+tracer read environment variables only.
 
 Conventions:
 
@@ -12,13 +32,13 @@ Conventions:
 - **Folders** named by a runtime or tracer variable are created if missing,
   including parent folders. For `PXVK_LOG` this is the folder containing the
   log file.
-- The runtime ignores values longer than 1023 characters.
+- The runtime ignores environment values longer than 1023 characters.
 
 ## Runtime (`nvcuda.dll`): for users and testers
 
 | Variable | Values | Default | Effect |
 |---|---|---|---|
-| `PXVK_LOG` | file path | no log; `pxvk.log` in the game folder with the proxy `dinput8.dll` | Writes the log. The file is **replaced** on each run. The first line names the device and its capabilities (`sms=` is the SM count reported to CUDA: NVIDIA's SMs, AMD's compute units, or 0 on Intel, where the persona's 16 is used) and ends with `nvapi=` (see `PXVK_NVAPI`). The log then records context creation, module loads, kernel compiles and first launches, errors, unsupported calls, and a `stats` line about every 5 s. |
+| `PXVK_LOG` | file path (empty in a `pxvk.ini`: no log) | no log; `pxvk.log` in the game folder with the proxy `dinput8.dll` | Writes the log. The file is **replaced** on each run. It starts with the `pxvk.ini` files read and the settings in use (`setting NAME=value (source)`). The `init` line names the device and its capabilities (`sms=` is the SM count reported to CUDA: NVIDIA's SMs, AMD's compute units, or 0 on Intel, where the persona's 16 is used) and ends with `nvapi=` (see `PXVK_NVAPI`). The log then records context creation, module loads, kernel compiles and first launches, errors, unsupported calls, and a `stats` line about every 5 s. |
 | `PXVK_DEVICE` | device-name fragment (case-insensitive, e.g. `radeon`, `nvidia`, `intel`) or index (`0`, `1`, ...) | the first discrete GPU, otherwise device 0 | Selects the Vulkan device. If nothing matches, CUDA initialization fails and PhysX uses the CPU. The log then shows `init failed: ...; available devices: "0: ..." "1: ..."`, listing the names and indices to use. |
 | `PXVK_NVAPI` | `system` (case-insensitive) | pxvk's NVAPI | `system` makes PhysX's hardware-PhysX check use the NVIDIA driver's `nvapi.dll` instead of `pxvk-nvapi.dll`. Only useful on NVIDIA machines. Without an NVIDIA driver it leads to CPU PhysX. Other values keep the default. The log's first line shows the result: `nvapi=pxvk`, `nvapi=system`, or `nvapi=missing` (no `pxvk-nvapi.dll` next to `nvcuda.dll`, so PhysX uses the driver's NVAPI or none). |
 | `PXVK_CHILDREN` | switch | on | pxvk loads itself into every 32-bit program started by a process it runs in, so a game launcher started through `pxvk-launch` (for example by a Steam launch option) passes it on to the game. `0` turns this off. |

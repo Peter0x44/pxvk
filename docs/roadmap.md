@@ -67,18 +67,19 @@ from Steam through its 2K launcher:
 
 - A proxy `dinput8.dll` copied into the game folder with `nvcuda.dll` and
   `pxvk-nvapi.dll` loads pxvk at startup, from any store or shortcut, and
-  writes `pxvk.log` there unless `PXVK_LOG` is set.
+  writes `pxvk.log` there unless a `pxvk.ini` or `PXVK_LOG` says otherwise.
 - The Steam launch option `"C:\pxvk\pxvk-launch.exe" %command%`; pxvk
   follows 32-bit child processes, so game launchers pass it on.
+
+Settings, the log included, can go in a `pxvk.ini` next to the game or
+next to `pxvk-launch.exe` (December 2026), since launch options cannot set
+environment variables on Windows.
 
 Remaining:
 
 - Games that do not import `DINPUT8.dll`, started from GOG Galaxy or the EA
   app. A proxy for another DLL they import (`version.dll`, `winmm.dll`,
   `xinput1_3.dll`, ...) would cover them; check each game's imports.
-- Logging under `pxvk-launch` without environment variables, e.g.
-  `pxvk-launch --log <file>`, since launch options cannot set variables on
-  Windows.
 - Automating the Mirror's Edge PhysX runtime renames documented in
   `docs/install.md`.
 

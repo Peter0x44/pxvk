@@ -51,11 +51,15 @@ if(NOT MSVC)
     target_link_options(pxvk-ptxc PRIVATE -static)
 endif()
 
+# Settings: environment variables and, in the runtime, pxvk.ini files.
+add_library(pxvk-settings STATIC src/settings/settings.cpp)
+target_include_directories(pxvk-settings PUBLIC src/settings)
+
 # Vulkan compute backend.
 add_library(pxvk-vk STATIC src/vk/device.cpp ${volk_SOURCE_DIR}/volk.c)
 target_include_directories(pxvk-vk PUBLIC src/vk)
 target_compile_definitions(pxvk-vk PUBLIC VK_NO_PROTOTYPES)
-target_link_libraries(pxvk-vk PUBLIC volk::volk_headers Vulkan::Headers)
+target_link_libraries(pxvk-vk PUBLIC pxvk-settings volk::volk_headers Vulkan::Headers)
 
 add_executable(pxvk-replay tools/replay/main.cpp)
 target_link_libraries(pxvk-replay PRIVATE pxvk-ptx pxvk-vk)

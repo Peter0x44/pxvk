@@ -41,15 +41,18 @@ tried.
 
 ## How to use it
 
-**Easiest: copy three files into the game.** Copy everything in pxvk's
-`game-folder` folder (`dinput8.dll`, `nvcuda.dll`, `pxvk-nvapi.dll`) into
+**Easiest: copy pxvk's files into the game.** Copy everything in pxvk's
+`game-folder` folder (`dinput8.dll`, `nvcuda.dll`, `pxvk-nvapi.dll`,
+`pxvk.ini`) into
 the folder that contains the game's `.exe` (for Borderlands 2:
 `Borderlands 2\Binaries\Win32`). Then start the game however you normally
 do: Steam, GOG Galaxy, the EA app or a shortcut. If a `pxvk.log` file
 appears next to the game after it starts, pxvk is running. To undo, delete
-the three files. This works for most games built on Unreal Engine 3; if no
+the files you copied. This works for most games built on Unreal Engine 3; if no
 `pxvk.log` appears, use one of the ways below instead. Don't overwrite a
 `dinput8.dll` the game folder already has (some mods use the same name).
+`pxvk.ini` holds optional settings for that game, such as which graphics
+card to use; they are all switched off until you edit the file.
 
 **Steam games, without copying files:** right-click the game in your Library, choose
 **Properties**, and on the **General** tab paste this into **Launch

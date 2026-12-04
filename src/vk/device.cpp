@@ -2,6 +2,7 @@
 #include <windows.h>
 
 #include "device.h"
+#include "settings.h"
 
 #include <volk.h>
 
@@ -34,21 +35,11 @@ struct Buffer {
     std::uint32_t memory_type = 0;
 };
 
-// All variables are described in docs/environment.md.
-std::string env(const char *name)
-{
-    const char *value = std::getenv(name);
-    return value ? std::string(value) : std::string();
-}
+// Settings (src/settings/settings.h); all are described in docs/environment.md.
+std::string env(const char *name) { return settings::get(name); }
 
 // A switch is on when set to anything but empty, 0, off, false or no.
-bool env_switch(const char *name)
-{
-    const std::string value = env(name);
-    for (const char *off : {"", "0", "off", "false", "no"})
-        if (_stricmp(value.c_str(), off) == 0) return false;
-    return true;
-}
+bool env_switch(const char *name) { return settings::flag(name); }
 
 std::string vk_error(const char *what, VkResult result)
 {

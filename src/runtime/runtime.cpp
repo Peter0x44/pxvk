@@ -18,6 +18,7 @@
 #include "compiler.h"
 #include "device.h"
 #include "fatbin.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -43,23 +44,13 @@ constexpr std::uint32_t kFatbinMagic = 0xBA55ED50u;
 
 HMODULE g_module = nullptr;
 
-// ---- environment ----------------------------------------------------------
-// All variables are described in docs/environment.md.
-std::string env(const char *name)
-{
-    char value[1024];
-    const DWORD length = GetEnvironmentVariableA(name, value, sizeof(value));
-    return length && length < sizeof(value) ? std::string(value, length) : std::string();
-}
+// ---- settings -------------------------------------------------------------
+// Environment variables and pxvk.ini files (src/settings/settings.h); all are
+// described in docs/environment.md.
+std::string env(const char *name) { return settings::get(name); }
 
 // A switch is on when set to anything but empty, 0, off, false or no.
-bool env_flag(const char *name)
-{
-    const std::string value = env(name);
-    for (const char *off : {"", "0", "off", "false", "no"})
-        if (_stricmp(value.c_str(), off) == 0) return false;
-    return true;
-}
+bool env_flag(const char *name) { return settings::flag(name); }
 
 // Creates a directory and any missing parents; existing ones are fine.
 void make_directories(const std::string &path)
@@ -97,6 +88,9 @@ private:
         const std::size_t slash = path.find_last_of("\\/");
         if (slash != std::string::npos) make_directories(path.substr(0, slash));
         file_ = std::fopen(path.c_str(), "w");
+        // Where the settings came from, before anything else.
+        if (file_)
+            for (const std::string &line : settings::report()) std::fprintf(file_, "%s\n", line.c_str());
     }
     bool opened_ = false;
     FILE *file_ = nullptr;
@@ -1877,6 +1871,8 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         g_module = module;
+        // Settings first: the loader reads PXVK_CHILDREN and PXVK_NVAPI.
+        pxvk::settings::load_files(module);
         // No DisableThreadLibraryCalls: the statically linked CRT frees
         // thread_local state (the context stack) on thread detach.
         pxvk::runtime::install_driver_redirect(module);

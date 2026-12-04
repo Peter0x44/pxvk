@@ -41,8 +41,9 @@ driver (AMD, Intel or NVIDIA), and an NVIDIA driver is not required.
    import DirectInput 8 (`DINPUT8.dll`), which includes most Unreal Engine 3
    games, load the proxy `dinput8.dll` from their folder at startup. It loads
    pxvk from the same folder and passes DirectInput calls on to Windows' own
-   `dinput8.dll`. It writes `pxvk.log` next to the game unless `PXVK_LOG` is
-   set. To undo, delete the three files. Check first that the game folder
+   `dinput8.dll`. It writes `pxvk.log` next to the game unless a `pxvk.ini`
+   or `PXVK_LOG` says otherwise (see Settings below). To undo, delete the
+   files you copied. Check first that the game folder
    has no `dinput8.dll` of its own (some mods use the same trick); do not
    overwrite one.
 2. **`pxvk-launch.exe`** for games that do not import DirectInput 8 (test it:
@@ -85,6 +86,31 @@ there too. To use the NVIDIA driver's own NVAPI for this check, set
 The application's own NVAPI use (driver version, stereo, ...) is never
 redirected.
 
+## Settings (`pxvk.ini`)
+
+pxvk reads its settings from a `pxvk.ini` file, in two places:
+
+- next to `pxvk-launch.exe` and `nvcuda.dll`: settings for every game you
+  start with `pxvk-launch.exe`;
+- next to the game's executable: settings for that game only, which win
+  over the first file. With the `game-folder` files this is the same folder
+  as `nvcuda.dll`, so one file is enough there.
+
+The package has a `pxvk.ini` in both places with every setting commented
+out: remove the `;` in front of a line to use it. For example, to use the
+Intel GPU for one game and write its log into a `logs` folder next to it:
+
+```ini
+PXVK_DEVICE = intel
+PXVK_LOG = logs\pxvk.log
+```
+
+Relative paths are relative to the `pxvk.ini`'s folder. Each setting can
+also be an environment variable of the same name, which wins over both
+files. The first lines of the log list the `pxvk.ini` files pxvk read, any
+line it did not understand, and every setting in use with where it came
+from. [`environment.md`](environment.md) lists every setting.
+
 ## Running an application
 
 ```powershell
@@ -116,15 +142,16 @@ game (or the game's launcher) through `pxvk-launch.exe`. The form
 to normal. Tested with Borderlands 2, whose Steam entry starts the 2K
 `Launcher.exe`, which starts `Borderlands2.exe` when you press Play.
 
-Launch options cannot set environment variables on Windows. For a log, add
-`PXVK_LOG` (and any other variable from [`environment.md`](environment.md))
-as a user environment variable: Start menu, "Edit environment variables for
-your account". Then restart Steam completely (Steam, Exit), since programs
-only see variables that existed when they started.
+Launch options cannot set environment variables on Windows. For a log, put
+`PXVK_LOG` (and any other setting) in a `pxvk.ini` next to the game's
+executable or next to `pxvk-launch.exe` (Settings, above). A user
+environment variable also works (Start menu, "Edit environment variables
+for your account"), but then restart Steam completely (Steam, Exit), since
+programs only see variables that existed when they started.
 
 On a machine with several GPUs, pxvk uses the first discrete GPU unless you
-set `PXVK_DEVICE` to part of the device name (`radeon`, `nvidia`, `intel`) or
-to a device index. The device in use is printed in the first log line. A
+set `PXVK_DEVICE` (in a `pxvk.ini` or the environment) to part of the device
+name (`radeon`, `nvidia`, `intel`) or to a device index. The device in use is printed in the first log line. A
 name that matches no device is logged with the list of available devices.
 Each run replaces the log, and a missing log folder is created.
 [`environment.md`](environment.md) lists every variable.

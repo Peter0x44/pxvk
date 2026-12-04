@@ -8,8 +8,9 @@
  * redirects (src/runtime/loader.cpp) as pxvk-launch's injection does. Its
  * six exports call the system's dinput8.dll.
  *
- * Without PXVK_LOG set, pxvk logs to pxvk.log in the same folder, so a
- * tester has a log without configuring anything. */
+ * With this proxy beside nvcuda.dll, pxvk logs to pxvk.log in the same folder
+ * unless a pxvk.ini or PXVK_LOG says otherwise (src/settings/settings.cpp),
+ * so a tester has a log without configuring anything. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -82,12 +83,6 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
         if (GetModuleHandleW(L"nvcuda.dll") != NULL) return TRUE;
         if (GetModuleFileNameW(instance, path, MAX_PATH) == 0 || (slash = wcsrchr(path, L'\\')) == NULL) return TRUE;
         slash[1] = L'\0';
-        if (GetEnvironmentVariableW(L"PXVK_LOG", NULL, 0) == 0 && wcslen(path) < MAX_PATH - 9) {
-            wchar_t log[MAX_PATH];
-            wcscpy(log, path);
-            wcscat(log, L"pxvk.log");
-            SetEnvironmentVariableW(L"PXVK_LOG", log);
-        }
         if (wcslen(path) < MAX_PATH - 11) {
             wcscat(path, L"nvcuda.dll");
             LoadLibraryW(path);
