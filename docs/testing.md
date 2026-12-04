@@ -20,8 +20,9 @@ build\x86\pxvk-opcheck.exe --device intel --filter f32
 ```
 
 On RTX 50 cards the driver only gives 32-bit CUDA to allowed executable
-names (`nvidia-32bit-physx.md`), so opcheck reports `native CUDA unavailable`
-and `check.py` skips it. Copy `pxvk-opcheck.exe` to `tmp\opcheck-native\borderlands2.exe`
+names (`nvidia-32bit-physx.md`), so opcheck reports `native CUDA unavailable`.
+`check.py` then runs a copy named `borderlands2.exe` from a temporary
+folder; by hand, copy `pxvk-opcheck.exe` to `tmp\opcheck-native\borderlands2.exe`
 and run that copy instead. Eight variants then differ on the RTX 5070
 (driver 621.01), all expected: two report `native JIT failed` (the driver
 cannot compile 32-bit `red.*.add.f32` for sm_120; PhysX uses only the
@@ -29,7 +30,7 @@ cannot compile 32-bit `red.*.add.f32` for sm_120; PhysX uses only the
 `add.f32`, `mul.f32`, `div.rn.f32`, `rcp.rn.f32`, `sqrt.rn.f32` and
 `rem.s32` differ for the reasons in [`accuracy.md`](accuracy.md), which
 lists every expected difference per GPU. `check.py` allows exactly
-those.
+those, and does not grade the two variants native CUDA cannot compile.
 
 Without an NVIDIA driver, `--cpu-reference` compares pxvk with a CPU
 implementation instead, for the variants that have one: `shfl`, global

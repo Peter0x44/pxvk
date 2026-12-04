@@ -11,8 +11,9 @@ Steps (each skipped when its inputs are absent):
      reconvergence, as on desktop drivers, then with the memory-fence
      fallback for devices without it
   3. pxvk-opcheck: every PhysX instruction variant against native CUDA
-     (needs the NVIDIA driver; the only known difference, div.rn, is unused
-     by PhysX and expected)
+     (needs the NVIDIA driver; on RTX 50 cards it runs a copy renamed to a
+     game the driver allows). The accepted differences in docs/accuracy.md
+     are expected; any other fails the check
   4. pxvk-replay of every capture directory on every --device; any launch
      graded BAD or FAIL fails the check, except kernels in RACY_KERNELS
 
@@ -31,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Kernels whose result depends on thread scheduling, so a replay cannot match
 # native even on NVIDIA. APEX 1.3's turbulence multigrid solver reads
 # neighbouring shared-memory cells with no barrier after updating them
-# (docs/architecture.md).
+# (docs/accuracy.md).
 RACY_KERNELS = ("TurbulenceFS_Multigrid8x8x8Solve",)
 
 
@@ -104,9 +105,20 @@ def main():
 
     if not args.no_opcheck:
         step("instruction semantics vs native CUDA")
+        opcheck = build / "pxvk-opcheck.exe"
+        renamed = None  # temporary folder holding the renamed copy (RTX 50)
         for device in args.device:
-            command = [str(build / "pxvk-opcheck.exe")] + (["--device", device] if device else [])
-            r = subprocess.run(command, capture_output=True, text=True)
+            device_args = ["--device", device] if device else []
+            r = subprocess.run([str(opcheck)] + device_args, capture_output=True, text=True)
+            if "native CUDA unavailable" in r.stderr and renamed is None:
+                # On RTX 50 cards the driver gives 32-bit CUDA only to the
+                # executable names of games it allows (docs/nvidia-32bit-physx.md):
+                # run a copy named like one of them instead.
+                renamed = tempfile.TemporaryDirectory()
+                opcheck = Path(renamed.name) / "borderlands2.exe"
+                shutil.copy2(build / "pxvk-opcheck.exe", opcheck)
+                print(f"  native 32-bit CUDA refused for pxvk-opcheck.exe; running a copy as {opcheck.name}")
+                r = subprocess.run([str(opcheck)] + device_args, capture_output=True, text=True)
             if "native CUDA unavailable" in r.stderr:
                 print("  skipped: no native CUDA driver")
                 break
@@ -130,9 +142,17 @@ def main():
             allowed = rounding + (("add.f32", "mul.f32", "rem.s32") if nvidia else (
                 "div.full", "div.approx", "rcp.approx", "rsqrt.approx", "sqrt.approx",
                 "st.global.f32 [%r8+12], {a}; atom.global.add.f32"))
-            unexpected = [l for l in differing if not l.startswith(allowed) or "failed" in l]
+            # The driver for RTX 50 cards cannot compile 32-bit red.*.add.f32
+            # for sm_90 and later (ptxas: "32-Bit ABI ... is not supported");
+            # PhysX uses only the atom forms. Such a variant is not compared.
+            def native_unsupported(line):
+                return "native JIT failed" in line and "32-Bit ABI" in line and "red." in line
+            unexpected = [l for l in differing
+                          if not native_unsupported(l) and (not l.startswith(allowed) or "failed" in l)]
             print(f"  {device or 'default'}: {len(differing)} differing variant(s), {len(unexpected)} unexpected")
             failures += [f"opcheck {device}: {l}" for l in unexpected]
+        if renamed is not None:
+            renamed.cleanup()
 
     for capture in args.captures:
         for device in args.device:
