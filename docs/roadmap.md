@@ -80,8 +80,7 @@ Two ways work (`docs/install.md`), both tested with Borderlands 2 started
 from Steam through its 2K launcher:
 
 - A proxy `dinput8.dll` copied into the game folder with `nvcuda.dll` and
-  `pxvk-nvapi.dll` loads pxvk at startup, from any store or shortcut, and
-  writes `pxvk.log` there unless a `pxvk.ini` or `PXVK_LOG` says otherwise.
+  `pxvk-nvapi.dll` loads pxvk at startup, from any store or shortcut.
 - The Steam launch option `"C:\pxvk\pxvk-launch.exe" %command%`; pxvk
   follows 32-bit child processes, so game launchers pass it on.
 

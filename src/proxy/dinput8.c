@@ -6,11 +6,8 @@
  * however they are started: Steam, GOG Galaxy, the EA app or a shortcut.
  * DllMain loads nvcuda.dll from this DLL's folder, which installs pxvk's
  * redirects (src/runtime/loader.cpp) as pxvk-launch's injection does. Its
- * six exports call the system's dinput8.dll.
- *
- * With this proxy beside nvcuda.dll, pxvk logs to pxvk.log in the same folder
- * unless a pxvk.ini or PXVK_LOG says otherwise (src/settings/settings.cpp),
- * so a tester has a log without configuring anything. */
+ * six exports call the system's dinput8.dll. It sets no log: PXVK_LOG in a
+ * pxvk.ini or the environment does (src/settings/settings.cpp). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 

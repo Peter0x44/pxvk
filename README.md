@@ -46,10 +46,13 @@ tried.
 `pxvk.ini`) into
 the folder that contains the game's `.exe` (for Borderlands 2:
 `Borderlands 2\Binaries\Win32`). Then start the game however you normally
-do: Steam, GOG Galaxy, the EA app or a shortcut. If a `pxvk.log` file
-appears next to the game after it starts, pxvk is running. To undo, delete
-the files you copied. This works for most games built on Unreal Engine 3; if no
-`pxvk.log` appears, use one of the ways below instead. Don't overwrite a
+do: Steam, GOG Galaxy, the EA app or a shortcut. To undo, delete the files
+you copied. This works for most games built on Unreal Engine 3.
+
+To check that pxvk is running, open `pxvk.ini` in Notepad and remove the `;`
+in front of `PXVK_LOG = pxvk.log`. A `pxvk.log` file then appears next to
+the game after it starts. If none appears, use one of the ways below
+instead. Put the `;` back if you don't want a log. Don't overwrite a
 `dinput8.dll` the game folder already has (some mods use the same name).
 `pxvk.ini` holds optional settings for that game, such as which graphics
 card to use; they are all switched off until you edit the file.

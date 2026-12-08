@@ -32,7 +32,7 @@ bool listed(const char *const *list, std::size_t count, const std::string &name)
 }
 
 struct Source {
-    std::string label; // for the log: the file, or how the default arose
+    std::string label; // for the log: the file
     std::map<std::string, std::string> values;
 };
 
@@ -169,13 +169,8 @@ void load_files(void *module)
     const std::wstring own_folder = folder_of(module_path(static_cast<HMODULE>(module)));
     const std::wstring game_folder = folder_of(module_path(nullptr));
 
-    // Started through the dinput8.dll proxy in the game folder: log there by
-    // default (docs/install.md), lower than any pxvk.ini or environment value.
-    Source fallback;
-    fallback.label = "default (dinput8.dll beside nvcuda.dll)";
-    if (!own_folder.empty() && GetModuleHandleW((own_folder + L"dinput8.dll").c_str()) != nullptr)
-        fallback.values["PXVK_LOG"] = to_ansi(own_folder + L"pxvk.log");
-    s.sources.push_back(fallback);
+    // No defaults: without PXVK_LOG in the environment or a pxvk.ini there
+    // is no log, also with the drop-in proxies (docs/install.md).
 
     // The global file, then the game's; one file when both are the same
     // folder (the drop-in install).
@@ -213,7 +208,7 @@ std::vector<std::string> report()
     const Store &s = store();
     std::vector<std::string> lines;
     for (const Source &source : s.sources)
-        if (source.label.find("default") != 0) lines.push_back("settings file " + source.label);
+        lines.push_back("settings file " + source.label);
     lines.insert(lines.end(), s.notes.begin(), s.notes.end());
     for (const char *name : kFileSettings) {
         std::string value = environment(name), from = "environment";

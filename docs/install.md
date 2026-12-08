@@ -41,13 +41,14 @@ driver (AMD, Intel or NVIDIA), and an NVIDIA driver is not required.
    import DirectInput 8 (`DINPUT8.dll`), which includes most Unreal Engine 3
    games, load the proxy `dinput8.dll` from their folder at startup. It loads
    pxvk from the same folder and passes DirectInput calls on to Windows' own
-   `dinput8.dll`. It writes `pxvk.log` next to the game unless a `pxvk.ini`
-   or `PXVK_LOG` says otherwise (see Settings below). To undo, delete the
+   `dinput8.dll`. It writes no log unless `PXVK_LOG` is set in the
+   `pxvk.ini` or the environment (see Settings below). To undo, delete the
    files you copied. Check first that the game folder
    has no `dinput8.dll` of its own (some mods use the same trick); do not
    overwrite one.
-2. **`pxvk-launch.exe`** for games that do not import DirectInput 8 (test it:
-   no `pxvk.log` appears), directly or as a Steam launch option (below).
+2. **`pxvk-launch.exe`** for games that do not import DirectInput 8 (test it
+   with `PXVK_LOG` set: no `pxvk.log` appears), directly or as a Steam
+   launch option (below).
 
 Tested with Borderlands 2 started from Steam through its 2K launcher, both
 ways, with the drop-in on GOG's Batman: Arkham City, started directly and
@@ -170,7 +171,7 @@ In the PhysX SDK samples the window title or overlay says `(hardware)` or
 |---|---|
 | `init device="..."`, `context create`, 17 × `module load`, `first launch ...`, periodic `stats launches=...` | hardware PhysX is running on pxvk |
 | only the `init device=` line | PhysX initialized CUDA but chose CPU PhysX. The line ends with `nvapi=pxvk` when pxvk's NVAPI is in use. `nvapi=missing` means `pxvk-nvapi.dll` is not next to `nvcuda.dll`, and `nvapi=system` means `PXVK_NVAPI=system` is set |
-| no log file | pxvk was not loaded or never used: the application was not started through `pxvk-launch.exe`, PhysX is disabled in the application, the PhysX System Software is missing, or the application uses its own PhysX copy (see Mirror's Edge below) |
+| no log file | `PXVK_LOG` is not set (in a `pxvk.ini` or the environment), or pxvk was not loaded or never used: the application was not started through `pxvk-launch.exe`, PhysX is disabled in the application, the PhysX System Software is missing, or the application uses its own PhysX copy (see Mirror's Edge below) |
 | `init failed: no Vulkan device matches ...` or `... out of range` | `PXVK_DEVICE` names no device. The line lists the available devices |
 | `error ...`, `unsupported call ...` or other `init failed` lines | a pxvk problem. Please report it with the log |
 
@@ -265,7 +266,8 @@ The game copies it over `BmEngine.ini` in the same folder at every start, so
 edit `BmEngine.ini` only if the launcher has never run and `UserEngine.ini`
 has no such line.
 The drop-in works whether the game is started from the launcher or directly.
-Look for `pxvk.log` in `Binaries\Win32` to check that
+With `PXVK_LOG` set in its `pxvk.ini`, look for `pxvk.log` in
+`Binaries\Win32` to check that
 PhysX runs on pxvk ("Checking that hardware PhysX is active" above). Kernel
 launches start in-game or in the benchmark (Graphics settings), not at the
 menu. Tested on an RTX 5070 laptop and its Intel GPU, and on an AMD
