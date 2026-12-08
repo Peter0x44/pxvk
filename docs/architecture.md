@@ -350,7 +350,21 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
   is already loaded (started through `pxvk-launch`). It sets no log path:
   there is a log only with `PXVK_LOG` in a `pxvk.ini` or the environment.
   Its six exports call the system
-  `dinput8.dll`, loaded on first use rather than in `DllMain`.
+  `dinput8.dll`, loaded on first use rather than in `DllMain`. The loading
+  code is shared with the other proxy (`src/proxy/attach.h`).
+- `src/proxy/physxloader.c` (`physxloader/PhysXLoader.dll`): the other
+  drop-in, for PhysX 2.x games that ship `PhysXLoader.dll`, whose own loader
+  is renamed to `PhysXLoader_original.dll`. Games load the loader before
+  `PhysXCore.dll` and CUDART (Borderlands 2 and Mirror's Edge delay-load
+  it, at the first PhysX call), so its `DllMain` loading pxvk the same way
+  is early enough. It has no code of its own beyond that: its exports
+  (`physxloader.def`) are PE forwarders to `PhysXLoader_original`, which
+  Windows resolves when the game asks for each function. The ten names are
+  the 2.8.4 loaders' (2.8.4.6 to 2.8.4.10); 2.8.0 and 2.8.1 loaders have
+  nine of them, lacking `NxCreateModule`, which games built against them
+  never import, so an unresolvable forwarder there is never followed. The
+  backup name has no extra dot because a forwarder names its target module
+  without `.dll`.
 - `nvapi.cpp` (`pxvk-nvapi.dll`): PhysX picks hardware PhysX only if NVAPI
   reports a PhysX-capable GPU. This exports `nvapi_QueryInterface` with the
   eight interfaces ZLUDA implements (initialize/unload, driver version,

@@ -125,6 +125,16 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)
     if(NOT MSVC)
         target_link_options(pxvk-proxy-dinput8 PRIVATE -static -Wl,--kill-at)
     endif()
+    # PhysXLoader.dll proxy (src/proxy/physxloader.c): replaces a PhysX 2.x
+    # game's loader, which is renamed to PhysXLoader_original.dll. Built into
+    # build/x86/physxloader/, not game-folder/, so copying game-folder never
+    # replaces a game's loader.
+    add_library(pxvk-proxy-physxloader SHARED src/proxy/physxloader.c src/proxy/physxloader.def)
+    set_target_properties(pxvk-proxy-physxloader PROPERTIES PREFIX "" OUTPUT_NAME "PhysXLoader" C_STANDARD 99
+                          RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/physxloader")
+    if(NOT MSVC)
+        target_link_options(pxvk-proxy-physxloader PRIVATE -static)
+    endif()
     add_executable(pxvk-launch WIN32 src/runtime/launcher.cpp)
     target_link_libraries(pxvk-launch PRIVATE shell32)
     if(NOT MSVC)

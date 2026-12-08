@@ -37,7 +37,7 @@ tried.
   without NVIDIA graphics.
 - The pxvk release, unzipped into one folder, for example `C:\pxvk`. It
   contains `pxvk-launch.exe`, `nvcuda.dll` and `pxvk-nvapi.dll` (keep them
-  together), a `game-folder` folder and a setup guide.
+  together), the `game-folder` and `physxloader` folders and a setup guide.
 
 ## How to use it
 
@@ -53,9 +53,19 @@ To check that pxvk is running, open `pxvk.ini` in Notepad and remove the `;`
 in front of `PXVK_LOG = pxvk.log`. A `pxvk.log` file then appears next to
 the game after it starts. If none appears, use one of the ways below
 instead. Put the `;` back if you don't want a log. Don't overwrite a
-`dinput8.dll` the game folder already has (some mods use the same name).
+`dinput8.dll` the game folder already has (some mods use the same name, for
+example online-play fixes); use the next way instead.
 `pxvk.ini` holds optional settings for that game, such as which graphics
 card to use; they are all switched off until you edit the file.
+
+**If the game already has a `dinput8.dll`, or doesn't load pxvk the first
+way:** most of these games have a `PhysXLoader.dll` next to their `.exe`.
+Rename it to `PhysXLoader_original.dll`, then copy everything in pxvk's
+`physxloader` folder (`PhysXLoader.dll`, `nvcuda.dll`, `pxvk-nvapi.dll`,
+`pxvk.ini`) into the same folder. Start the game however you normally do.
+To undo, delete the files you copied and rename `PhysXLoader_original.dll`
+back. Verifying the game's files in Steam, GOG Galaxy or the EA app also
+puts the original back, and then pxvk is off until you repeat the steps.
 
 **Steam games, without copying files:** right-click the game in your Library, choose
 **Properties**, and on the **General** tab paste this into **Launch
@@ -94,10 +104,11 @@ what to include when reporting a problem.
 
 ## Known limitations
 
-- The copy-into-the-game method only works for games that use DirectInput 8
-  (most Unreal Engine 3 games). Other games need `pxvk-launch.exe`: on Steam
-  through the launch option above, otherwise started directly, since GOG
-  Galaxy and the EA app can't start games through it.
+- The copy-into-the-game methods only work for games that use DirectInput 8
+  (most Unreal Engine 3 games) or have their own `PhysXLoader.dll`. Other
+  games need `pxvk-launch.exe`: on Steam through the launch option above,
+  otherwise started directly, since GOG Galaxy and the EA app can't start
+  games through it.
 - Only 32-bit PhysX 2.x games. Newer PhysX 3/4/5 games are not supported.
 - Not yet available for phones or handhelds through Winlator.
 

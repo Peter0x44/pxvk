@@ -25,12 +25,13 @@ driver (AMD, Intel or NVIDIA), and an NVIDIA driver is not required.
 
   These are built into `build\x86` (see [`development.md`](development.md)). They depend only on
   Windows system DLLs. Do **not** copy `nvcuda.dll` into System32: it is not
-  loaded from there. (The game folder works only together with the proxy
-  `dinput8.dll`, below.)
+  loaded from there. (The game folder works only together with one of the
+  proxies below.)
 - Alternatively, the **`game-folder`** files (`dinput8.dll`, `nvcuda.dll`,
-  `pxvk-nvapi.dll`) for the drop-in method below.
+  `pxvk-nvapi.dll`) or the **`physxloader`** files (`PhysXLoader.dll`
+  instead of `dinput8.dll`) for the drop-in methods below.
 
-## Two ways to start a game on pxvk
+## Three ways to start a game on pxvk
 
 1. **Drop-in (any store or shortcut).** Copy the three files from
    `game-folder` (built into `build\x86\game-folder\dinput8.dll` plus
@@ -44,21 +45,44 @@ driver (AMD, Intel or NVIDIA), and an NVIDIA driver is not required.
    `dinput8.dll`. It writes no log unless `PXVK_LOG` is set in the
    `pxvk.ini` or the environment (see Settings below). To undo, delete the
    files you copied. Check first that the game folder
-   has no `dinput8.dll` of its own (some mods use the same trick); do not
-   overwrite one.
-2. **`pxvk-launch.exe`** for games that do not import DirectInput 8 (test it
+   has no `dinput8.dll` of its own (some mods use the same trick, for
+   example online-play fixes); do not overwrite one, use the next way.
+2. **`PhysXLoader.dll` drop-in (any store or shortcut).** For PhysX 2.x
+   games that have their own `PhysXLoader.dll` next to the executable, and
+   either already have a `dinput8.dll` or do not import DirectInput 8.
+   Rename the game's `PhysXLoader.dll` to `PhysXLoader_original.dll`, then
+   copy the files from `physxloader` (built into
+   `build\x86\physxloader\PhysXLoader.dll`, plus `build\x86\nvcuda.dll` and
+   `build\x86\pxvk-nvapi.dll`) next to it. The game loads the proxy
+   `PhysXLoader.dll` at its first PhysX call or at startup, before
+   `PhysXCore.dll`; the proxy loads pxvk from its folder, and every PhysX
+   call goes on to `PhysXLoader_original.dll`. To undo, delete the files and
+   rename the original back. Verifying the game's files in its store does
+   the same, so pxvk is then off. The proxy forwards the ten functions of
+   the 2.8.4 loaders; 2.8.0 and 2.8.1 loaders (Mirror's Edge has 2.8.0.7)
+   have nine of them. Loaders of 2.7 (Unreal Tournament 3) have not been
+   checked.
+3. **`pxvk-launch.exe`** for games that neither drop-in reaches (test it
    with `PXVK_LOG` set: no `pxvk.log` appears), directly or as a Steam
    launch option (below).
 
-Tested with Borderlands 2 started from Steam through its 2K launcher, both
-ways, with the drop-in on GOG's Batman: Arkham City, started directly and
-through its own launcher, and with the drop-in on Steam's Unreal Tournament 3
-and GOG's Batman: Arkham Origins.
+Tested with Borderlands 2 started from Steam through its 2K launcher, with
+`pxvk-launch` and both drop-ins (`PhysXLoader.dll` on a Radeon 8060S, at
+the main menu: the context and modules load, PhysX High), with the
+`dinput8.dll` drop-in on GOG's Batman: Arkham City, started directly and
+through its own launcher, and on Steam's Unreal Tournament 3 and GOG's
+Batman: Arkham Origins.
+
+Some games load `nvcuda.dll` by name from their own folder before either
+proxy runs: Batman: Arkham Origins does (`compatibility.md`), so `nvcuda.dll`
+and `pxvk-nvapi.dll` alone load pxvk there. The proxies then do nothing,
+which is harmless.
 
 ## How loading works
 
-pxvk has to be in the game process before PhysX starts, either loaded by the
-proxy `dinput8.dll` or started through `pxvk-launch.exe`. Starting a game
+pxvk has to be in the game process before PhysX starts, either loaded by one
+of the proxies (`dinput8.dll`, `PhysXLoader.dll`) or started through
+`pxvk-launch.exe`. Starting a game
 normally without either gives the original behavior: native CUDA on NVIDIA
 machines and CPU PhysX elsewhere.
 
@@ -306,7 +330,13 @@ folder from `C:\temp\ut3mod\PFiles\My Games\...` to the same place.
 1. Install the current PhysX System Software, not the old one in the game's
    `PhysX` folder: the game's bundled `PhysXCore.dll` has no GPU code, and it
    uses the System Software's 2.7.3 runtime instead.
-2. Copy the `game-folder` files into `Binaries` (next to `UT3.exe`).
+2. Copy the `game-folder` files into `Binaries` (next to `UT3.exe`). If
+   `Binaries` already has a `dinput8.dll`, for example the OpenSpy fix for
+   online play, keep it: the `PhysXLoader.dll` drop-in ("Three ways" above)
+   avoids the clash, but it has not been tried with this game's 2.7 loader
+   yet, so check that the game still starts and, with `PXVK_LOG` set, that
+   the log shows module loads. `pxvk-launch.exe` as a Steam launch option
+   also works alongside it.
 3. Turn on hardware PhysX: in the game's video settings, or by setting
    `bDisablePhysXHardwareSupport=False` in
    `Documents\My Games\Unreal Tournament 3\UTGame\Config\UTEngine.ini`.
@@ -348,9 +378,9 @@ debugging variables are listed in [`environment.md`](environment.md).
 
 - Some antivirus software may block or flag `pxvk-launch.exe`, because it
   loads a DLL into another process. This has not been observed so far.
-- The drop-in `dinput8.dll` only works for games that import DirectInput 8.
-  Other games need `pxvk-launch.exe` (directly, or as a Steam launch
-  option), which GOG Galaxy and the EA app cannot use
+- The drop-ins only work for games that import DirectInput 8 or ship their
+  own `PhysXLoader.dll`. Other games need `pxvk-launch.exe` (directly, or as
+  a Steam launch option), which GOG Galaxy and the EA app cannot use
   ([`roadmap.md`](roadmap.md), "Starting games from store launchers").
 - On non-NVIDIA GPUs the hardware square-root and reciprocal approximations
   differ from NVIDIA's by 1–2 ULP. The results are therefore not bit-identical

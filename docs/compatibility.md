@@ -188,7 +188,12 @@ made, so nothing was compared bit-exact.
 
 Batman: Arkham Origins (GOG, November 2026) runs on pxvk on the RTX 5070
 laptop with PhysX High, through the drop-in `dinput8.dll` (setup in
-[`install.md`](install.md)). It is not a PhysX 3 game: it ships PhysX
+[`install.md`](install.md)). It needs no proxy at all: on the Radeon 8060S
+(December 2026) the game loaded `nvcuda.dll` from its folder by name before
+`PhysXLoader.dll`, probably for APEX (`ApexFrameworkCHECKED_x86.dll`,
+imported at startup, delay-loads `nvcuda.dll`), so with the
+`PhysXLoader.dll` proxy in place pxvk ran but the proxy did nothing. It is
+not a PhysX 3 game: it ships PhysX
 2.8.4.8 plus APEX 1.3.0.1 in CHECKED builds (optimized, with NVIDIA's
 internal checks), whose GPU code is cubins only. `BatmanOrigins.exe`
 carries the update GUID `56C8B958-C577-4BC6-AEB7-4F8D3BB436C7`, which the

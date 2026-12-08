@@ -76,11 +76,15 @@ flag decided by a float threshold test that the approximation units flip
 
 ### 4. Starting games from store launchers
 
-Two ways work (`docs/install.md`), both tested with Borderlands 2 started
-from Steam through its 2K launcher:
+Three ways work (`docs/install.md`), all tested with Borderlands 2 started
+from Steam (the `PhysXLoader.dll` proxy only to the main menu):
 
 - A proxy `dinput8.dll` copied into the game folder with `nvcuda.dll` and
   `pxvk-nvapi.dll` loads pxvk at startup, from any store or shortcut.
+- A proxy `PhysXLoader.dll` in place of the game's own, renamed to
+  `PhysXLoader_original.dll`, does the same for PhysX 2.x games that ship
+  their loader, without taking `dinput8.dll`'s name, which other mods use
+  (UT3's OpenSpy online fix is one).
 - The Steam launch option `"C:\pxvk\pxvk-launch.exe" %command%`; pxvk
   follows 32-bit child processes, so game launchers pass it on.
 
@@ -90,9 +94,15 @@ environment variables on Windows.
 
 Remaining:
 
-- Games that do not import `DINPUT8.dll`, started from GOG Galaxy or the EA
-  app. A proxy for another DLL they import (`version.dll`, `winmm.dll`,
-  `xinput1_3.dll`, ...) would cover them; check each game's imports.
+- Games that neither import `DINPUT8.dll` nor ship `PhysXLoader.dll`,
+  started from GOG Galaxy or the EA app. A proxy for another DLL they
+  import (`version.dll`, `winmm.dll`, `xinput1_3.dll`, ...) would cover
+  them; check each game's imports.
+- The `PhysXLoader.dll` proxy with a 2.7 loader (Unreal Tournament 3): check
+  its exports against the ten forwarded names, and test the game with the
+  OpenSpy `dinput8.dll` in place.
+- The `PhysXLoader.dll` proxy in Mirror's Edge (2.8.0.7 loader, nine of the
+  ten exports) and Batman: Arkham City.
 - Automating the Mirror's Edge PhysX runtime renames documented in
   `docs/install.md`.
 

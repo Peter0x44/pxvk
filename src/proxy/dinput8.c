@@ -4,14 +4,9 @@
  * and pxvk-nvapi.dll. Games that import DINPUT8.dll (most Unreal Engine 3
  * games, e.g. Borderlands 2) load it from there at startup, before PhysX,
  * however they are started: Steam, GOG Galaxy, the EA app or a shortcut.
- * DllMain loads nvcuda.dll from this DLL's folder, which installs pxvk's
- * redirects (src/runtime/loader.cpp) as pxvk-launch's injection does. Its
- * six exports call the system's dinput8.dll. It sets no log: PXVK_LOG in a
- * pxvk.ini or the environment does (src/settings/settings.cpp). */
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-
-#include <wchar.h>
+ * DllMain loads pxvk (attach.h). Its six exports call the system's
+ * dinput8.dll. */
+#include "attach.h"
 
 static HMODULE g_system;
 
@@ -73,17 +68,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
-        wchar_t path[MAX_PATH];
-        wchar_t *slash;
         DisableThreadLibraryCalls(instance);
-        /* Already started through pxvk-launch: one pxvk per process. */
-        if (GetModuleHandleW(L"nvcuda.dll") != NULL) return TRUE;
-        if (GetModuleFileNameW(instance, path, MAX_PATH) == 0 || (slash = wcsrchr(path, L'\\')) == NULL) return TRUE;
-        slash[1] = L'\0';
-        if (wcslen(path) < MAX_PATH - 11) {
-            wcscat(path, L"nvcuda.dll");
-            LoadLibraryW(path);
-        }
+        pxvk_proxy_attach(instance);
     } else if (reason == DLL_PROCESS_DETACH && reserved == NULL && g_system != NULL) {
         FreeLibrary(g_system);
     }
