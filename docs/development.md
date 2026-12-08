@@ -27,10 +27,9 @@ the drop-in proxy `game-folder/PhysXLoader.dll` (`src/proxy`), and the
 developer tools below.
 
 `python tools/package.py` turns a build into the release package
-(`dist/pxvk-<commit>/` and `.zip`): the runtime files, `game-folder`,
-`tools/pxvk-heapprobe.exe` (asked for in reports), the user guide
-(`docs/install.md` as `README.md`) and `environment.md`. Other developer
-tools and documents stay out of it. It refuses binaries that import
+(`dist/pxvk-<commit>/` and `.zip`): the runtime files, `game-folder`, the
+user guide (`docs/install.md` as `README.md`), whose links to other
+documents point to GitHub. Developer tools and documents stay out of it. It refuses binaries that import
 non-system DLLs.
 
 CI (`.github/workflows/build.yml`) builds every push and pull request in a
@@ -67,11 +66,11 @@ run the GPU tests.
 | `pxvk-warptest` | stress warp-synchronous shared memory with skewed lanes, per barrier strategy |
 | `pxvk-replay` | replay captured native kernel launches on Vulkan and grade the results |
 | `pxvk-nativeinfo` | native kernel attributes and compiled code, for comparison |
-| `pxvk-heapprobe` | a device's heaps and memory types, and how much of one type a 32-bit process can allocate against its address space (`--2gb` for a process without `/LARGEADDRESSAWARE`); in the tester package |
+| `pxvk-heapprobe` | a device's heaps and memory types, and how much of one type a 32-bit process can allocate against its address space (`--2gb` for a process without `/LARGEADDRESSAWARE`) |
 | `pxvk-run`, `pxvk-harness.dll` | deterministic runs of the GLUT SDK samples (used by `bench.py`) |
 | `tools/nvcuda-trace` | native CUDA proxy that logs calls and captures launches (separate CMake project) |
 | `tools/check.py` | regression check: corpus, opcheck, replays |
-| `tools/package.py` | build the tester package (`dist/pxvk-<commit>.zip`) |
+| `tools/package.py` | build the release package (`dist/pxvk-<commit>.zip`) |
 | `tools/bench.py` | native/pxvk sample runs, frame rates and image comparison |
 | `pxvk-framelog.dll`, `tools/game-bench.py` | native/pxvk frame-time runs of Direct3D 9 games (Borderlands 2's PhysX benchmark) |
 | `tools/synth-cloth-normals.py` | synthetic captures of PhysX 2.8.4's cloth normal kernel (float atomics) for replay and timing |

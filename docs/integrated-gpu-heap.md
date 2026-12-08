@@ -42,7 +42,7 @@ host-visible preferred, up to half of that heap. That worked on the
 
 ## Measurements: `pxvk-heapprobe`
 
-`pxvk-heapprobe` (in the tester package, `development.md`) lists the heaps
+`pxvk-heapprobe` (`development.md`) lists the heaps
 and memory types, then allocates one type in growing single blocks, in
 64 MiB blocks until failure, and as heap growth (hold X, allocate X + X/4
 beside it). It reports the process's largest free region of address space

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the tester package: the runtime files plus the tester documentation.
+"""Build the release package: the runtime files plus the user documentation.
 
   package.py [--build build/x86] [--out dist] [--name pxvk-<commit>]
 
@@ -10,17 +10,11 @@ Creates OUT/NAME/ and OUT/NAME.zip containing:
   pxvk-launch.exe, nvcuda.dll, pxvk-nvapi.dll   for games started through
                      pxvk-launch
   pxvk.ini           settings template, all commented out (src/settings/pxvk.ini)
-  tools/pxvk-heapprobe.exe  Vulkan memory against the address space, asked
-                     for in reports from integrated GPUs
   README.md          docs/install.md (the user guide)
-  environment.md     docs/environment.md
   LICENSE-MIT, LICENSE-APACHE
 
-Developer tools and documents stay out of it.
-
-Links between the packaged documents are kept (install.md becomes
-README.md); links to documents that are not packaged are reduced to their
-text, so the package stands on its own. The build must contain only
+Developer tools and the other documents stay out of it: README.md's links
+to them point to their copies on GitHub. The build must contain only
 Windows system DLL imports (checked here). Used by CI
 (.github/workflows/build.yml) and usable locally.
 """
@@ -43,9 +37,10 @@ BINARIES = [
     ("game-folder/PhysXLoader.dll", "game-folder/PhysXLoader.dll"),
     ("nvcuda.dll", "game-folder/nvcuda.dll"),
     ("pxvk-nvapi.dll", "game-folder/pxvk-nvapi.dll"),
-    ("pxvk-heapprobe.exe", "tools/pxvk-heapprobe.exe"),
 ]
-DOCUMENTS = {"install.md": "README.md", "environment.md": "environment.md"}
+DOCUMENTS = {"install.md": "README.md"}
+# Where links from packaged documents to the other docs/ files point.
+REPOSITORY_DOCS = "https://github.com/Peter0x44/pxvk/blob/master/docs/"
 # DLLs present on every supported Windows installation.
 SYSTEM_DLLS = {"kernel32.dll", "user32.dll", "shell32.dll", "advapi32.dll", "gdi32.dll", "msvcrt.dll",
                "ntdll.dll", "ole32.dll"}
@@ -82,7 +77,7 @@ def imported_dlls(path):
 
 
 def package_markdown(text):
-    """Keep links between packaged documents; reduce other relative links to their text."""
+    """Keep links between packaged documents; point other relative links at GitHub."""
     def replace(match):
         label, target = match.group(1), match.group(2)
         if target.startswith(("http://", "https://", "#")):
@@ -90,7 +85,7 @@ def package_markdown(text):
         document = target.split("#", 1)[0]
         if document in DOCUMENTS:
             return f"[{label.replace(document, DOCUMENTS[document])}]({DOCUMENTS[document]}{target[len(document):]})"
-        return label
+        return f"[{label}]({REPOSITORY_DOCS}{target})"
     return re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", replace, text)
 
 

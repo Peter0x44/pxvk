@@ -250,8 +250,7 @@ C:\pxvk\pxvk-launch.exe "C:\GOG Games\Mirror's Edge\Binaries\MirrorsEdge.exe"
 Start it this way, not through GOG Galaxy. The log should show the context,
 17 module loads and a 32 MiB allocation at startup. Kernel launches start once
 a level with PhysX effects is loaded. Smoke and steam appear in most outdoor
-levels. [`mirrors-edge.md`](https://github.com/Peter0x44/pxvk/blob/master/docs/mirrors-edge.md)
-in the repository describes how to jump to the cloth and glass scenes.
+levels. [`mirrors-edge.md`](mirrors-edge.md) describes how to jump to the cloth and glass scenes.
 
 ## Batman: Arkham City (GOG)
 
@@ -346,11 +345,7 @@ Please include:
 - the application and scene, and what you saw: effects present or missing,
   visual glitches, stutter, frame rate compared with PhysX disabled;
 - the complete `PXVK_LOG` file;
-- for a crash, the time and any dump in `%LOCALAPPDATA%\CrashDumps`;
-- on an integrated GPU (AMD or Intel graphics built into the processor),
-  the output of `pxvk-heapprobe.exe` and of `pxvk-heapprobe.exe --2gb`,
-  run from a command prompt in the release's `tools` folder
-  (`pxvk-heapprobe.exe > heapprobe.txt`). Each takes a few seconds.
+- for a crash, the time and any dump in `%LOCALAPPDATA%\CrashDumps`.
 
 `PXVK_SYNC=1` (very slow) makes the GPU finish each operation before the
 next. It helps tell a synchronization bug from a computation bug. The other
