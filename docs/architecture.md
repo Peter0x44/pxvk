@@ -352,19 +352,34 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
   Its six exports call the system
   `dinput8.dll`, loaded on first use rather than in `DllMain`. The loading
   code is shared with the other proxy (`src/proxy/attach.h`).
-- `src/proxy/physxloader.c` (`physxloader/PhysXLoader.dll`): the other
-  drop-in, for PhysX 2.x games that ship `PhysXLoader.dll`, whose own loader
-  is renamed to `PhysXLoader_original.dll`. Games load the loader before
-  `PhysXCore.dll` and CUDART (Borderlands 2 and Mirror's Edge delay-load
-  it, at the first PhysX call), so its `DllMain` loading pxvk the same way
-  is early enough. It has no code of its own beyond that: its exports
-  (`physxloader.def`) are PE forwarders to `PhysXLoader_original`, which
-  Windows resolves when the game asks for each function. The ten names are
-  the 2.8.4 loaders' (2.8.4.6 to 2.8.4.10); 2.8.0 and 2.8.1 loaders have
-  nine of them, lacking `NxCreateModule`, which games built against them
-  never import, so an unresolvable forwarder there is never followed. The
-  backup name has no extra dot because a forwarder names its target module
-  without `.dll`.
+- `src/proxy/physxloader.c` (`game-folder/PhysXLoader.dll`): the other
+  drop-in, replacing a PhysX 2.x game's own loader. Games load the loader
+  before `PhysXCore.dll` and CUDART (Borderlands 2 and Mirror's Edge
+  delay-load it, at the first PhysX call), so its `DllMain` loading pxvk the
+  same way is early enough, and it covers games whose `dinput8.dll` is taken
+  by another mod. Its ten exports (`physxloader.def`, the 2.8.4 loaders'
+  names; 2.8.0 and 2.8.1 loaders lack `NxCreateModule`) are assembly thunks
+  that jump to the same function of the System Software's shared loader,
+  `Common\PhysXLoader.dll`, found from `PhysXCore Path` under
+  `HKLM\SOFTWARE\AGEIA Technologies` (its `Engine` folder's sibling). The
+  first call of each loads it and looks the name up; arguments and return
+  values pass through, so no signatures are needed. The shared loader picks
+  the core for the SDK version or update GUID the game passes, so the game's
+  own loader is not needed: the 2.8.0 SampleCloth ran on `Engine\v2.8.0`
+  through it, and Borderlands 2 on its GUID's 2.8.4 core. A missing loader
+  or function makes the call return NULL, which games take as "no PhysX".
+  The exception is Batman: Arkham Origins, whose exe, 2.8.4.9 loader and
+  System Software core agree on a variant `NxCreatePhysicsSDK`: seven
+  arguments, the module ID string `BE9042F0-ADC4-4b12-A93E-DB8A731FDBD5`
+  second and the update GUID last, and a core `NpCreatePhysicsSDK` that
+  takes six, that string among them. The shared loader takes the string for
+  an allocator and falls back to the game folder's cubin-only core, which
+  crashes. `NxCreatePhysicsSDK` is therefore a C function that recognises
+  the string and does what the game's loader does: it finds the core with
+  the shared loader's `NxCreateModule("PhysXCore", guid, version)`, creates
+  the SDK the six-argument way, and points the `NxGet*` and
+  `NxReleasePhysicsSDK` thunks at the core's `Np*` functions. Cooking is
+  found the same way by both loaders and still goes to the shared one.
 - `nvapi.cpp` (`pxvk-nvapi.dll`): PhysX picks hardware PhysX only if NVAPI
   reports a PhysX-capable GPU. This exports `nvapi_QueryInterface` with the
   eight interfaces ZLUDA implements (initialize/unload, driver version,

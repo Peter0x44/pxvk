@@ -81,10 +81,10 @@ from Steam (the `PhysXLoader.dll` proxy only to the main menu):
 
 - A proxy `dinput8.dll` copied into the game folder with `nvcuda.dll` and
   `pxvk-nvapi.dll` loads pxvk at startup, from any store or shortcut.
-- A proxy `PhysXLoader.dll` in place of the game's own, renamed to
-  `PhysXLoader_original.dll`, does the same for PhysX 2.x games that ship
-  their loader, without taking `dinput8.dll`'s name, which other mods use
-  (UT3's OpenSpy online fix is one).
+- A proxy `PhysXLoader.dll` in the same folder, replacing the game's own
+  and handing calls to the System Software's shared loader, does the same
+  for PhysX 2.x games, also when another mod has taken `dinput8.dll`'s
+  name (UT3's OpenSpy online fix is one).
 - The Steam launch option `"C:\pxvk\pxvk-launch.exe" %command%`; pxvk
   follows 32-bit child processes, so game launchers pass it on.
 
@@ -98,11 +98,8 @@ Remaining:
   started from GOG Galaxy or the EA app. A proxy for another DLL they
   import (`version.dll`, `winmm.dll`, `xinput1_3.dll`, ...) would cover
   them; check each game's imports.
-- The `PhysXLoader.dll` proxy with a 2.7 loader (Unreal Tournament 3): check
-  its exports against the ten forwarded names, and test the game with the
-  OpenSpy `dinput8.dll` in place.
-- The `PhysXLoader.dll` proxy in Mirror's Edge (2.8.0.7 loader, nine of the
-  ten exports) and Batman: Arkham City.
+- The `PhysXLoader.dll` proxy in Unreal Tournament 3 (2.7.3, with the
+  OpenSpy `dinput8.dll` in place), Mirror's Edge and Batman: Arkham City.
 - Automating the Mirror's Edge PhysX runtime renames documented in
   `docs/install.md`.
 

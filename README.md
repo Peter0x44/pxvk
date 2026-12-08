@@ -37,35 +37,32 @@ tried.
   without NVIDIA graphics.
 - The pxvk release, unzipped into one folder, for example `C:\pxvk`. It
   contains `pxvk-launch.exe`, `nvcuda.dll` and `pxvk-nvapi.dll` (keep them
-  together), the `game-folder` and `physxloader` folders and a setup guide.
+  together), a `game-folder` folder and a setup guide.
 
 ## How to use it
 
 **Easiest: copy pxvk's files into the game.** Copy everything in pxvk's
-`game-folder` folder (`dinput8.dll`, `nvcuda.dll`, `pxvk-nvapi.dll`,
-`pxvk.ini`) into
-the folder that contains the game's `.exe` (for Borderlands 2:
-`Borderlands 2\Binaries\Win32`). Then start the game however you normally
-do: Steam, GOG Galaxy, the EA app or a shortcut. To undo, delete the files
-you copied. This works for most games built on Unreal Engine 3.
+`game-folder` folder (`dinput8.dll`, `PhysXLoader.dll`, `nvcuda.dll`,
+`pxvk-nvapi.dll`, `pxvk.ini`) into the folder that contains the game's
+`.exe` (for Borderlands 2: `Borderlands 2\Binaries\Win32`), and let it
+replace the game's `PhysXLoader.dll`. Then start the game however you
+normally do: Steam, GOG Galaxy, the EA app or a shortcut. This works for
+most games built on Unreal Engine 3 and most other PhysX 2 games.
+
+To undo, delete the files you copied and verify the game's files in Steam,
+GOG Galaxy or the EA app, which puts its own `PhysXLoader.dll` back (or
+keep a copy of it before you start). Verifying also turns pxvk off for
+that game until you copy the files again.
 
 To check that pxvk is running, open `pxvk.ini` in Notepad and remove the `;`
 in front of `PXVK_LOG = pxvk.log`. A `pxvk.log` file then appears next to
 the game after it starts. If none appears, use one of the ways below
 instead. Put the `;` back if you don't want a log. Don't overwrite a
 `dinput8.dll` the game folder already has (some mods use the same name, for
-example online-play fixes); use the next way instead.
+example online-play fixes): skip pxvk's `dinput8.dll` then and copy the
+rest. pxvk's `PhysXLoader.dll` loads pxvk in that case.
 `pxvk.ini` holds optional settings for that game, such as which graphics
 card to use; they are all switched off until you edit the file.
-
-**If the game already has a `dinput8.dll`, or doesn't load pxvk the first
-way:** most of these games have a `PhysXLoader.dll` next to their `.exe`.
-Rename it to `PhysXLoader_original.dll`, then copy everything in pxvk's
-`physxloader` folder (`PhysXLoader.dll`, `nvcuda.dll`, `pxvk-nvapi.dll`,
-`pxvk.ini`) into the same folder. Start the game however you normally do.
-To undo, delete the files you copied and rename `PhysXLoader_original.dll`
-back. Verifying the game's files in Steam, GOG Galaxy or the EA app also
-puts the original back, and then pxvk is off until you repeat the steps.
 
 **Steam games, without copying files:** right-click the game in your Library, choose
 **Properties**, and on the **General** tab paste this into **Launch

@@ -191,9 +191,15 @@ laptop with PhysX High, through the drop-in `dinput8.dll` (setup in
 [`install.md`](install.md)). It needs no proxy at all: on the Radeon 8060S
 (December 2026) the game loaded `nvcuda.dll` from its folder by name before
 `PhysXLoader.dll`, probably for APEX (`ApexFrameworkCHECKED_x86.dll`,
-imported at startup, delay-loads `nvcuda.dll`), so with the
-`PhysXLoader.dll` proxy in place pxvk ran but the proxy did nothing. It is
-not a PhysX 3 game: it ships PhysX
+imported at startup, delay-loads `nvcuda.dll`), so pxvk was already
+loaded when either proxy ran. Its loader (2.8.4.9) and core use a variant
+`NxCreatePhysicsSDK` that NVIDIA's shared loader does not understand, which
+pxvk's `PhysXLoader.dll` handles itself
+([`architecture.md`](architecture.md)); with it in place the game ran on
+`Engine\4F8D3BB436C7` on the Radeon 8060S. The System Software's
+`844243E3-18C6-4CF2-86FB-73BE2921551D` entry (a 2.8.4.11 core with APEX
+1.2.3 and `PhysX3Gpu`) is set up the same way, so its game, not identified,
+probably uses the same variant. It is not a PhysX 3 game: it ships PhysX
 2.8.4.8 plus APEX 1.3.0.1 in CHECKED builds (optimized, with NVIDIA's
 internal checks), whose GPU code is cubins only. `BatmanOrigins.exe`
 carries the update GUID `56C8B958-C577-4BC6-AEB7-4F8D3BB436C7`, which the

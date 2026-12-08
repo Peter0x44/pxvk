@@ -1,12 +1,12 @@
 LIBRARY PhysXLoader.dll
 EXPORTS
-    NxCreateModule = PhysXLoader_original.NxCreateModule
-    NxCreatePhysicsSDK = PhysXLoader_original.NxCreatePhysicsSDK
-    NxCreatePhysicsSDKWithID = PhysXLoader_original.NxCreatePhysicsSDKWithID
-    NxGetCookingLib = PhysXLoader_original.NxGetCookingLib
-    NxGetCookingLibWithID = PhysXLoader_original.NxGetCookingLibWithID
-    NxGetFoundationSDK = PhysXLoader_original.NxGetFoundationSDK
-    NxGetPhysicsSDK = PhysXLoader_original.NxGetPhysicsSDK
-    NxGetPhysicsSDKAllocator = PhysXLoader_original.NxGetPhysicsSDKAllocator
-    NxGetUtilLib = PhysXLoader_original.NxGetUtilLib
-    NxReleasePhysicsSDK = PhysXLoader_original.NxReleasePhysicsSDK
+    NxCreateModule
+    NxCreatePhysicsSDK
+    NxCreatePhysicsSDKWithID
+    NxGetCookingLib
+    NxGetCookingLibWithID
+    NxGetFoundationSDK
+    NxGetPhysicsSDK
+    NxGetPhysicsSDKAllocator
+    NxGetUtilLib
+    NxReleasePhysicsSDK
