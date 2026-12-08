@@ -117,17 +117,10 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)
         target_link_options(pxvk-nvapi PRIVATE -static -Wl,--kill-at)
     endif()
 
-    # dinput8.dll proxy for the game folder (src/proxy/dinput8.c), built
-    # into build/x86/game-folder/ so it never sits next to pxvk-launch.
-    add_library(pxvk-proxy-dinput8 SHARED src/proxy/dinput8.c)
-    set_target_properties(pxvk-proxy-dinput8 PROPERTIES PREFIX "" OUTPUT_NAME "dinput8" C_STANDARD 99
-                          RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/game-folder")
-    if(NOT MSVC)
-        target_link_options(pxvk-proxy-dinput8 PRIVATE -static -Wl,--kill-at)
-    endif()
-    # PhysXLoader.dll proxy (src/proxy/physxloader.c), next to dinput8.dll:
-    # replaces a PhysX 2.x game's own loader and hands every call to the
-    # PhysX System Software's.
+    # PhysXLoader.dll proxy (src/proxy/physxloader.c), the drop-in: replaces
+    # a PhysX 2.x game's own loader and hands every call to the PhysX System
+    # Software's. Built into build/x86/game-folder/ so it never sits next to
+    # pxvk-launch.
     add_library(pxvk-proxy-physxloader SHARED src/proxy/physxloader.c src/proxy/physxloader.def)
     set_target_properties(pxvk-proxy-physxloader PROPERTIES PREFIX "" OUTPUT_NAME "PhysXLoader" C_STANDARD 99
                           RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/game-folder")

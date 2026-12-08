@@ -116,7 +116,7 @@ normal kernels (float atomics) are not among them. Results:
   total); later runs use the pipeline cache.
 
 Batman: Arkham City (GOG, November 2026) runs on pxvk on the RTX 5070 laptop,
-PhysX High, through `pxvk-launch`, and through the drop-in `dinput8.dll`
+PhysX High, through `pxvk-launch`, and through the drop-in
 whether started directly or from `BmLauncher.exe` (setup in
 [`install.md`](install.md)). The game has no in-game PhysX option and neither
 it nor the launcher checks the GPU vendor. Its `PhysXLoader.dll` (2.8.4.4) has the
@@ -162,7 +162,7 @@ right. It was not compared with native, and later builds have not been run
 there.
 
 Unreal Tournament 3 (Steam, November 2026) runs on pxvk on the RTX 5070
-laptop through the drop-in `dinput8.dll`, with NVIDIA's free PhysX Mod Pack
+laptop through the drop-in, with NVIDIA's free PhysX Mod Pack
 (August 2008), whose three maps are the game's GPU PhysX content (setup in
 [`install.md`](install.md)). At the main menu the game creates the context
 and loads the modules but launches no kernels; stock maps were not tried. The
@@ -187,12 +187,12 @@ the GPU. The tester saw the effects as correct. Native captures were not
 made, so nothing was compared bit-exact.
 
 Batman: Arkham Origins (GOG, November 2026) runs on pxvk on the RTX 5070
-laptop with PhysX High, through the drop-in `dinput8.dll` (setup in
+laptop with PhysX High, through the drop-in (setup in
 [`install.md`](install.md)). It needs no proxy at all: on the Radeon 8060S
 (December 2026) the game loaded `nvcuda.dll` from its folder by name before
 `PhysXLoader.dll`, probably for APEX (`ApexFrameworkCHECKED_x86.dll`,
 imported at startup, delay-loads `nvcuda.dll`), so pxvk was already
-loaded when either proxy ran. Its loader (2.8.4.9) and core use a variant
+loaded when the proxy ran. Its loader (2.8.4.9) and core use a variant
 `NxCreatePhysicsSDK` that NVIDIA's shared loader does not understand, which
 pxvk's `PhysXLoader.dll` handles itself
 ([`architecture.md`](architecture.md)); with it in place the game ran on

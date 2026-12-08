@@ -5,17 +5,18 @@
 
 Creates OUT/NAME/ and OUT/NAME.zip containing:
 
-  pxvk-launch.exe, nvcuda.dll, pxvk-nvapi.dll   from the build directory
-  pxvk-heapprobe.exe  Vulkan memory against the address space, for reports
+  game-folder/       the PhysXLoader.dll proxy with nvcuda.dll,
+                     pxvk-nvapi.dll and pxvk.ini, to copy into a game's folder
+  pxvk-launch.exe, nvcuda.dll, pxvk-nvapi.dll   for games started through
+                     pxvk-launch
   pxvk.ini           settings template, all commented out (src/settings/pxvk.ini)
-  game-folder/       the proxies dinput8.dll and PhysXLoader.dll with
-                     nvcuda.dll, pxvk-nvapi.dll and pxvk.ini, to copy into a
-                     game's folder
-  README.md          docs/install.md (the tester guide)
+  tools/pxvk-heapprobe.exe  Vulkan memory against the address space, asked
+                     for in reports from integrated GPUs
+  README.md          docs/install.md (the user guide)
   environment.md     docs/environment.md
-  mirrors-edge.md    docs/mirrors-edge.md
-  run-mirrors-edge.cmd  starts the GOG version of Mirror's Edge with a log
   LICENSE-MIT, LICENSE-APACHE
+
+Developer tools and documents stay out of it.
 
 Links between the packaged documents are kept (install.md becomes
 README.md); links to documents that are not packaged are reduced to their
@@ -33,22 +34,21 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARIES = ["pxvk-launch.exe", "nvcuda.dll", "pxvk-nvapi.dll", "pxvk-heapprobe.exe"]
-# Copied into a game's executable folder, which then loads pxvk by itself.
-GAME_FOLDER = ["game-folder/dinput8.dll", "game-folder/PhysXLoader.dll", "nvcuda.dll", "pxvk-nvapi.dll"]
-DOCUMENTS = {"install.md": "README.md", "environment.md": "environment.md", "mirrors-edge.md": "mirrors-edge.md"}
+# (build output, package path)
+BINARIES = [
+    ("pxvk-launch.exe", "pxvk-launch.exe"),
+    ("nvcuda.dll", "nvcuda.dll"),
+    ("pxvk-nvapi.dll", "pxvk-nvapi.dll"),
+    # Copied into a game's executable folder, which then loads pxvk by itself.
+    ("game-folder/PhysXLoader.dll", "game-folder/PhysXLoader.dll"),
+    ("nvcuda.dll", "game-folder/nvcuda.dll"),
+    ("pxvk-nvapi.dll", "game-folder/pxvk-nvapi.dll"),
+    ("pxvk-heapprobe.exe", "tools/pxvk-heapprobe.exe"),
+]
+DOCUMENTS = {"install.md": "README.md", "environment.md": "environment.md"}
 # DLLs present on every supported Windows installation.
 SYSTEM_DLLS = {"kernel32.dll", "user32.dll", "shell32.dll", "advapi32.dll", "gdi32.dll", "msvcrt.dll",
                "ntdll.dll", "ole32.dll"}
-LAUNCHER = (
-    "@echo off\r\n"
-    "rem Starts Mirror's Edge (GOG) on pxvk with a log next to this file.\r\n"
-    "rem Edit GAME if the game is installed elsewhere. See README.md for setup.\r\n"
-    "setlocal\r\n"
-    "set \"GAME=C:\\GOG Games\\Mirror's Edge\\Binaries\\MirrorsEdge.exe\"\r\n"
-    "set \"PXVK_LOG=%~dp0pxvk.log\"\r\n"
-    "\"%~dp0pxvk-launch.exe\" \"%GAME%\"\r\n"
-)
 
 
 def imported_dlls(path):
@@ -111,10 +111,9 @@ def main():
         shutil.rmtree(target)
     target.mkdir(parents=True)
 
-    (target / "game-folder").mkdir()
-    for binary, destination in [(b, target / b) for b in BINARIES] + \
-            [(b, target / "game-folder" / Path(b).name) for b in GAME_FOLDER]:
-        source = build / binary
+    for binary, packaged in BINARIES:
+        source, destination = build / binary, target / packaged
+        destination.parent.mkdir(parents=True, exist_ok=True)
         if not source.exists():
             raise SystemExit(f"missing {source}; build first")
         foreign = [dll for dll in imported_dlls(source) if dll.lower() not in SYSTEM_DLLS]
@@ -124,7 +123,6 @@ def main():
     for document, packaged in DOCUMENTS.items():
         text = (ROOT / "docs" / document).read_text(encoding="utf-8")
         (target / packaged).write_text(package_markdown(text), encoding="utf-8", newline="\n")
-    (target / "run-mirrors-edge.cmd").write_bytes(LAUNCHER.encode("ascii"))
     # The settings template, with Windows line ends for Notepad.
     template = (ROOT / "src" / "settings" / "pxvk.ini").read_text(encoding="utf-8").replace("\n", "\r\n")
     for folder in (target, target / "game-folder"):

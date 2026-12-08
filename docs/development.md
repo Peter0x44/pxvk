@@ -23,13 +23,15 @@ On Linux, add `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86`
 
 `build/x86` then contains the three runtime files (`pxvk-launch.exe`,
 `nvcuda.dll`, `pxvk-nvapi.dll`), which depend only on Windows system DLLs,
-the drop-in proxies `game-folder/dinput8.dll` and
-`game-folder/PhysXLoader.dll` (`src/proxy`), and the developer tools below.
+the drop-in proxy `game-folder/PhysXLoader.dll` (`src/proxy`), and the
+developer tools below.
 
-`python tools/package.py` turns a build into the tester package
-(`dist/pxvk-<commit>/` and `.zip`): the runtime files, the tester guide
-(`docs/install.md` as `README.md`), `environment.md`, `mirrors-edge.md` and
-`run-mirrors-edge.cmd`. It refuses binaries that import non-system DLLs.
+`python tools/package.py` turns a build into the release package
+(`dist/pxvk-<commit>/` and `.zip`): the runtime files, `game-folder`,
+`tools/pxvk-heapprobe.exe` (asked for in reports), the user guide
+(`docs/install.md` as `README.md`) and `environment.md`. Other developer
+tools and documents stay out of it. It refuses binaries that import
+non-system DLLs.
 
 CI (`.github/workflows/build.yml`) builds every push and pull request in a
 Fedora container with its `i686-w64-mingw32` cross compiler (GCC 16, posix

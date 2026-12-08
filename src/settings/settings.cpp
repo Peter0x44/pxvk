@@ -170,7 +170,7 @@ void load_files(void *module)
     const std::wstring game_folder = folder_of(module_path(nullptr));
 
     // No defaults: without PXVK_LOG in the environment or a pxvk.ini there
-    // is no log, also with the drop-in proxies (docs/install.md).
+    // is no log, also with the drop-in proxy (docs/install.md).
 
     // The global file, then the game's; one file when both are the same
     // folder (the drop-in install).

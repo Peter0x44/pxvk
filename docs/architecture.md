@@ -343,22 +343,16 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
   with `GetProcAddress`: in a process started suspended, the compatibility
   shim engine can answer `GetProcAddress` with a stub that calls back
   through a patched slot.
-- `src/proxy/dinput8.c` (`game-folder/dinput8.dll`): the drop-in way to load
-  pxvk without `pxvk-launch.exe`. Games importing `DINPUT8.dll` load it from
-  their folder at startup (it is not a KnownDLL), before PhysX. Its
-  `DllMain` loads `nvcuda.dll` from its own folder, unless an `nvcuda.dll`
-  is already loaded (started through `pxvk-launch`). It sets no log path:
-  there is a log only with `PXVK_LOG` in a `pxvk.ini` or the environment.
-  Its six exports call the system
-  `dinput8.dll`, loaded on first use rather than in `DllMain`. The loading
-  code is shared with the other proxy (`src/proxy/attach.h`).
-- `src/proxy/physxloader.c` (`game-folder/PhysXLoader.dll`): the other
-  drop-in, replacing a PhysX 2.x game's own loader. Games load the loader
-  before `PhysXCore.dll` and CUDART (Borderlands 2 and Mirror's Edge
-  delay-load it, at the first PhysX call), so its `DllMain` loading pxvk the
-  same way is early enough, and it covers games whose `dinput8.dll` is taken
-  by another mod. Its ten exports (`physxloader.def`, the 2.8.4 loaders'
-  names; 2.8.0 and 2.8.1 loaders lack `NxCreateModule`) are assembly thunks
+- `src/proxy/physxloader.c` (`game-folder/PhysXLoader.dll`): the drop-in
+  way to load pxvk without `pxvk-launch.exe`, replacing a PhysX 2.x game's
+  own loader. Games load the loader before `PhysXCore.dll` and CUDART
+  (Borderlands 2 and Mirror's Edge delay-load it, at the first PhysX call),
+  so its `DllMain` loading `nvcuda.dll` from its own folder is early
+  enough. It does nothing if an `nvcuda.dll` is already loaded (started
+  through `pxvk-launch`), and sets no log path: there is a log only with
+  `PXVK_LOG` in a `pxvk.ini` or the environment. Its ten exports
+  (`physxloader.def`, the 2.8.4 loaders' names; 2.8.0 and 2.8.1 loaders
+  lack `NxCreateModule`) are assembly thunks
   that jump to the same function of the System Software's shared loader,
   `Common\PhysXLoader.dll`, found from `PhysXCore Path` under
   `HKLM\SOFTWARE\AGEIA Technologies` (its `Engine` folder's sibling). The

@@ -63,16 +63,9 @@ wineboot -i
 The prefix reports Windows 10. Every `wine` command below assumes
 `WINEPREFIX` is set. `WINEDEBUG=-all` silences Wine's debug output.
 
-For the drop-in method (`dinput8.dll` in the game folder,
-[`install.md`](install.md)) Wine must prefer a `dinput8.dll` found next to
-the game over its own built-in one:
-
-```bash
-wine reg add 'HKCU\Software\Wine\DllOverrides' /v dinput8 /d native,builtin /f
-```
-
-Games without their own `dinput8.dll` are unaffected: Wine falls back to the
-built-in DLL. (`WINEDLLOVERRIDES=dinput8=n,b` does the same for one run.)
+The drop-in method (`PhysXLoader.dll` in the game folder,
+[`install.md`](install.md)) needs no DLL override: Wine has no built-in
+`PhysXLoader.dll`, so the one next to the game is used.
 
 ## Installing the PhysX runtime
 

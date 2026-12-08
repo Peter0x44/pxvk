@@ -1,5 +1,5 @@
 /* PhysXLoader.dll proxy: loads pxvk into a PhysX 2.x game without a
- * launcher and without taking dinput8.dll's name, which other mods use.
+ * launcher (the drop-in in install.md).
  *
  * It replaces the game's own PhysXLoader.dll, next to pxvk's nvcuda.dll and
  * pxvk-nvapi.dll. PhysXLoader loads before PhysXCore and CUDART (often
@@ -25,10 +25,12 @@
  * below), whose game, loader and engine use a different NxCreatePhysicsSDK
  * that the shared loader does not understand. For that call the proxy does
  * the work of the game's own loader itself. */
-#include "attach.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 #include <stdint.h>
 #include <string.h>
+#include <wchar.h>
 
 #define LOADER_FUNCTIONS 10
 
@@ -229,11 +231,30 @@ THUNK(NxGetPhysicsSDKAllocator, 7);
 THUNK(NxGetUtilLib, 8);
 THUNK(NxReleasePhysicsSDK, 9);
 
+/* Loads pxvk's nvcuda.dll from this DLL's own folder, which installs pxvk's
+ * redirects (src/runtime/loader.cpp) as pxvk-launch's injection does. No
+ * log is set here: PXVK_LOG in a pxvk.ini or the environment does
+ * (src/settings/settings.cpp). */
+static void load_pxvk(HINSTANCE instance)
+{
+    wchar_t path[MAX_PATH];
+    wchar_t *slash;
+    /* Already loaded (pxvk-launch, or a game that loads nvcuda.dll by name
+     * from its folder): one pxvk per process. */
+    if (GetModuleHandleW(L"nvcuda.dll") != NULL) return;
+    if (GetModuleFileNameW(instance, path, MAX_PATH) == 0 || (slash = wcsrchr(path, L'\\')) == NULL) return;
+    slash[1] = L'\0';
+    if (wcslen(path) < MAX_PATH - 11) {
+        wcscat(path, L"nvcuda.dll");
+        LoadLibraryW(path);
+    }
+}
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(instance);
-        pxvk_proxy_attach(instance);
+        load_pxvk(instance);
     } else if (reason == DLL_PROCESS_DETACH && reserved == NULL && g_loader != NULL) {
         FreeLibrary(g_loader);
     }
