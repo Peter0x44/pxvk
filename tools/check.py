@@ -9,7 +9,8 @@ Steps (each skipped when its inputs are absent):
   2. compile every kernel entry of every module in --ptx with pxvk-ptxc and
      validate the SPIR-V with spirv-val (when on PATH): first with maximal
      reconvergence, as on desktop drivers, then with the memory-fence
-     fallback for devices without it
+     fallback for devices without it, then as for a device without
+     shaderInt64
   3. pxvk-opcheck: every PhysX instruction variant against native CUDA
      (needs the NVIDIA driver; on RTX 50 cards it runs a copy renamed to a
      game the driver allows). The accepted differences in docs/accuracy.md
@@ -74,7 +75,8 @@ def main():
         # Maximal reconvergence is what every desktop driver gets; the
         # memory-fence fallback is for devices without the extension.
         for mode, flags in (("maximal reconvergence", []),
-                            ("fence fallback", ["--no-maximal-reconvergence"])):
+                            ("fence fallback", ["--no-maximal-reconvergence"]),
+                            ("no shaderInt64", ["--no-int64"])):
             step(f"compile corpus {args.ptx} ({mode})")
             with tempfile.TemporaryDirectory() as out:
                 compiled = invalid = 0

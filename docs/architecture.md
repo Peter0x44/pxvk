@@ -169,6 +169,11 @@ A self-contained library (no Windows, CUDA or Vulkan dependencies).
     widened registers are not rewritten: NVIDIA's Vulkan driver flushes
     denormal comparison operands, which only gives the native result
     against a normal constant.
+  - 64-bit modules (`.address_size 64`) use 32-bit device pointers too. A
+    pass before compilation (`narrow_int64`, `src/ptx/narrow.cpp`) turns
+    64-bit integers whose upper half cannot matter into 32-bit ones, and the
+    rest into register pairs on devices without `shaderInt64`
+    ([`64-bit.md`](64-bit.md)).
   - `.surfref` declarations parse (APEX's IOFX declares four and never uses
     them); surface instructions are unsupported.
 
@@ -439,7 +444,7 @@ Optional, with fallbacks:
 | `subgroupSizeControl` + `computeFullSubgroups` | 1.3 | 32-wide subgroups for warp-synchronous kernels | fine if compute never runs narrower than 32 lanes; otherwise warp emulation |
 | `VK_KHR_shader_maximal_reconvergence` | ext | defined synchronization of warp-synchronous code | memory-only barriers; relies on the hardware keeping lanes together |
 | `maxStorageBufferRange` ≥ 512 MiB | limit | the whole heap in one descriptor | split heap (needs `shaderStorageBufferArrayNonUniformIndexing`, 1.2) |
-| `shaderInt64` | 1.0 feature | PTX using 64-bit integers | such kernels fail to compile (PhysX has not needed it) |
+| `shaderInt64` | 1.0 feature | PTX using 64-bit integers | pairs of 32-bit integers ([`64-bit.md`](64-bit.md)); a few operations fail to compile |
 | ≥ 42 KiB shared memory | limit | cloth solver shared memory as Workgroup memory | storage-buffer fallback (slower) |
 | `VK_KHR_pipeline_executable_properties` | ext | `PXVK_PIPELINE_STATS` | — |
 

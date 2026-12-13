@@ -1,5 +1,8 @@
 // PTX entry -> Vulkan compute SPIR-V.
 //
+// Modules may be .address_size 32 or 64; either way a device pointer is a
+// 32-bit heap address, zero-extended in 64-bit modules (narrow.h).
+//
 // Shader interface (descriptor set 0), shared by every compiled kernel so the
 // runtime can use one pipeline layout and one descriptor set:
 //   binding 0  storage buffer  uint  heap[]   CUDA global memory (byte addr/4)
@@ -69,8 +72,9 @@ struct CompileOptions {
     // contain such code are predicated so that every invocation reaches
     // the barriers. The kernel no longer needs a subgroup size.
     bool emulate_warps = false;
-    // Device supports shaderInt64; kernels with 64-bit integers fail to
-    // compile without it.
+    // Device supports shaderInt64. Without it, 64-bit integers become pairs of
+    // 32-bit ones (narrow.h); kernels with a 64-bit operation that has no such
+    // version fail to compile.
     bool int64 = true;
     // Device supports VK_EXT_shader_atomic_float's shaderBufferFloat32AtomicAdd:
     // global atom/red.add.f32 use OpAtomicFAddEXT instead of a compare-and-swap

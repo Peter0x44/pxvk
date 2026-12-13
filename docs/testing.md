@@ -302,10 +302,11 @@ python tools\check.py --ptx tmp\extracted-ptx --captures <capture dirs> --device
 
 Builds, compiles and validates every kernel of the PTX corpus (with
 `spirv-val` when it is on `PATH`), runs opcheck and replays the captures.
-The corpus is compiled twice: with maximal reconvergence, which every
+The corpus is compiled three times: with maximal reconvergence, which every
 desktop driver has and `pxvk-ptxc` uses by default, and with the
 memory-fence fallback for devices without it
-(`pxvk-ptxc --no-maximal-reconvergence`). Replay and opcheck use whichever
+(`pxvk-ptxc --no-maximal-reconvergence`), and as for a device without
+`shaderInt64` (`--no-int64`). Replay and opcheck use whichever
 the device supports, so they test maximal reconvergence on desktop GPUs;
 `PXVK_NO_MAXIMAL_RECONVERGENCE` makes them test the fallback. On
 NVIDIA exact semantics are required; on other vendors approximation-unit

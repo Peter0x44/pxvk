@@ -888,7 +888,7 @@ bool Device::initialize(int index, std::string &error)
                          (subgroup_basic.supportedOperations & VK_SUBGROUP_FEATURE_SHUFFLE_BIT);
     c.subgroup_ballot = (subgroup_basic.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
                         (subgroup_basic.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT);
-    c.int64 = features2.features.shaderInt64;
+    c.int64 = features2.features.shaderInt64 && !env_switch("PXVK_NO_INT64");
     c.max_workgroup_subgroups = subgroup_ext ? subgroup_props.maxComputeWorkgroupSubgroups : 0;
     const bool size_control = subgroup_ext && subgroup_features.subgroupSizeControl &&
                               subgroup_features.computeFullSubgroups &&

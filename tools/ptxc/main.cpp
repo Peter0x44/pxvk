@@ -4,7 +4,8 @@
 // entry with its interface metadata; returns nonzero if any entry failed.
 // Warp-synchronous code is compiled for VK_KHR_shader_maximal_reconvergence,
 // as on every desktop driver; --no-maximal-reconvergence gives the
-// memory-fence fallback for devices without it.
+// memory-fence fallback for devices without it. --no-int64 compiles for
+// devices without shaderInt64.
 #include "compiler.h"
 
 #include <cstdio>
@@ -31,11 +32,12 @@ int main(int argc, char **argv)
         else if (arg == "--shader-clock") options.shader_clock = true;
         else if (arg == "--preserve-denorm") options.preserve_denorm = true;
         else if (arg == "--no-maximal-reconvergence") options.warp_sync = pxvk::ptx::CompileOptions::WarpSync::fence;
+        else if (arg == "--no-int64") options.int64 = false;
         else if (arg == "--split-heap") options.heap_window_shift = 27, options.heap_windows = 8; // as on a 128 MiB device
         else input = arg;
     }
     if (input.empty()) {
-        std::fprintf(stderr, "usage: pxvk-ptxc [--native-ftz] [--emulate-warps] [--float-atomics] [--shader-clock] [--preserve-denorm] [--no-maximal-reconvergence] [--split-heap] [-o dir] [--entry name]... module.ptx\n");
+        std::fprintf(stderr, "usage: pxvk-ptxc [--native-ftz] [--emulate-warps] [--float-atomics] [--shader-clock] [--preserve-denorm] [--no-maximal-reconvergence] [--no-int64] [--split-heap] [-o dir] [--entry name]... module.ptx\n");
         return 2;
     }
     std::ifstream file(input, std::ios::binary);

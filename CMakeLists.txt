@@ -41,6 +41,7 @@ endif()
 add_library(pxvk-ptx STATIC
     src/ptx/parser.cpp
     src/ptx/cfg.cpp
+    src/ptx/narrow.cpp
     src/ptx/compiler.cpp
     src/ptx/fatbin.cpp)
 target_include_directories(pxvk-ptx PUBLIC src/ptx ${spirvheaders_SOURCE_DIR}/include)

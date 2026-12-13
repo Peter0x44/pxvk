@@ -1,4 +1,5 @@
 #include "compiler.h"
+#include "narrow.h"
 
 #include "cfg.h"
 #include "spirv_builder.h"
@@ -2702,12 +2703,15 @@ std::optional<Function> demote_f64_comparisons(const Function &f)
 CompiledKernel compile_kernel(const Module &module, const std::string &entry,
                               const CompileOptions &options)
 {
-    if (module.address_size != 32) throw Error("only .address_size 32 is supported", 1);
     const Function *function = module.find(entry);
     if (function == nullptr || !function->is_entry || !function->has_body)
         throw Error("no kernel entry named " + entry, 1);
-    const std::optional<Function> demoted = demote_f64_comparisons(*function);
-    return KernelCompiler(module, demoted ? *demoted : *function, options).run();
+    std::optional<Function> rewritten = demote_f64_comparisons(*function);
+    // 32-bit modules rarely use 64-bit integers; where the device has them,
+    // they are used as they are.
+    if (module.address_size == 64 || !options.int64)
+        rewritten = narrow_int64(rewritten ? *rewritten : *function, options.int64);
+    return KernelCompiler(module, rewritten ? *rewritten : *function, options).run();
 }
 
 } // namespace pxvk::ptx
