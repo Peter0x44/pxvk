@@ -136,6 +136,14 @@ static bool sibling_tracer_path(wchar_t path[PXVK_PATH_CAPACITY])
     return true;
 }
 
+/* Injection needs a target of this program's own bitness: it passes this
+ * process's LoadLibraryW address to the target. */
+static bool same_bitness(HANDLE process)
+{
+    BOOL self = FALSE, target = FALSE;
+    return IsWow64Process(GetCurrentProcess(), &self) && IsWow64Process(process, &target) && self == target;
+}
+
 static bool inject_library(HANDLE process, const wchar_t *library_path)
 {
     size_t path_bytes = (wcslen(library_path) + 1) * sizeof(wchar_t);
@@ -267,6 +275,14 @@ int wmain(int argc, wchar_t **argv)
     }
     free(command_line);
 
+    if (!same_bitness(process_info.hProcess)) {
+        fwprintf(stderr, L"%ls is not a %u-bit program: use the other build of pxvk-trace\n", target_path,
+                 (unsigned int)(sizeof(void *) * 8));
+        TerminateProcess(process_info.hProcess, 7);
+        CloseHandle(process_info.hThread);
+        CloseHandle(process_info.hProcess);
+        return 7;
+    }
     if (!inject_library(process_info.hProcess, tracer_path)) {
         TerminateProcess(process_info.hProcess, 7);
         WaitForSingleObject(process_info.hProcess, INFINITE);

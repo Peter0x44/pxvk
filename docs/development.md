@@ -68,7 +68,7 @@ run the GPU tests.
 | `pxvk-nativeinfo` | native kernel attributes and compiled code, for comparison |
 | `pxvk-heapprobe` | a device's heaps and memory types, and how much of one type a 32-bit process can allocate against its address space (`--2gb` for a process without `/LARGEADDRESSAWARE`) |
 | `pxvk-run`, `pxvk-harness.dll` | deterministic runs of the GLUT SDK samples (used by `bench.py`) |
-| `tools/nvcuda-trace` | native CUDA proxy that logs calls and captures launches (separate CMake project) |
+| `tools/nvcuda-trace` | native CUDA proxy that logs calls and captures launches, for 32- and 64-bit programs (separate CMake project) |
 | `tools/check.py` | regression check: corpus, opcheck, replays |
 | `tools/package.py` | build the release package (`dist/pxvk-<commit>.zip`) |
 | `tools/bench.py` | native/pxvk sample runs, frame rates and image comparison |

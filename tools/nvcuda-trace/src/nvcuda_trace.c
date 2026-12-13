@@ -2,6 +2,9 @@
 #include <windows.h>
 #include <tlhelp32.h>
 
+#define COBJMACROS
+#include <d3d11.h>
+
 #include <cuda.h>
 
 /* CUDA headers map legacy entry points to their v2 ABI names. The proxy must
@@ -21,6 +24,8 @@
 #undef cuMemcpyHtoDAsync
 #undef cuMemsetD8
 #undef cuEventElapsedTime
+#undef cuMemGetInfo
+#undef cuMemAllocHost
 
 #include "launch_params.h"
 #include "capture.h"
@@ -265,7 +270,11 @@ static bool load_real_driver(void)
 {
     wchar_t system_directory[PXVK_PATH_CAPACITY];
     wchar_t driver_path[PXVK_PATH_CAPACITY];
+#ifdef _WIN64
+    UINT length = GetSystemDirectoryW(system_directory, PXVK_PATH_CAPACITY);
+#else
     UINT length = GetSystemWow64DirectoryW(system_directory, PXVK_PATH_CAPACITY);
+#endif
 
     if (length == 0 || length >= PXVK_PATH_CAPACITY) {
         return false;
@@ -302,7 +311,7 @@ static bool patch_module_get_proc_address(HMODULE module)
 {
     unsigned char *base = (unsigned char *)module;
     IMAGE_DOS_HEADER *dos_header;
-    IMAGE_NT_HEADERS32 *nt_headers;
+    IMAGE_NT_HEADERS *nt_headers;
     IMAGE_DATA_DIRECTORY imports;
     IMAGE_IMPORT_DESCRIPTOR *descriptor;
     bool patched = false;
@@ -314,9 +323,9 @@ static bool patch_module_get_proc_address(HMODULE module)
     if (dos_header->e_magic != IMAGE_DOS_SIGNATURE) {
         return false;
     }
-    nt_headers = (IMAGE_NT_HEADERS32 *)(base + dos_header->e_lfanew);
+    nt_headers = (IMAGE_NT_HEADERS *)(base + dos_header->e_lfanew);
     if (nt_headers->Signature != IMAGE_NT_SIGNATURE ||
-        nt_headers->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+        nt_headers->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC) {
         return false;
     }
     imports = nt_headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
@@ -326,8 +335,8 @@ static bool patch_module_get_proc_address(HMODULE module)
 
     descriptor = (IMAGE_IMPORT_DESCRIPTOR *)(base + imports.VirtualAddress);
     while (descriptor->Name != 0 && descriptor->FirstThunk != 0) {
-        IMAGE_THUNK_DATA32 *thunk =
-            (IMAGE_THUNK_DATA32 *)(base + descriptor->FirstThunk);
+        IMAGE_THUNK_DATA *thunk =
+            (IMAGE_THUNK_DATA *)(base + descriptor->FirstThunk);
         while (thunk->u1.Function != 0) {
             FARPROC current = (FARPROC)(uintptr_t)thunk->u1.Function;
             for (size_t h = 0; h < sizeof(g_import_hooks) / sizeof(g_import_hooks[0]); ++h) {
@@ -341,7 +350,7 @@ static bool patch_module_get_proc_address(HMODULE module)
                                    PAGE_READWRITE,
                                    &old_protection)) {
                     DWORD ignored;
-                    thunk->u1.Function = (DWORD)(uintptr_t)g_import_hooks[h].replacement;
+                    thunk->u1.Function = (ULONG_PTR)(uintptr_t)g_import_hooks[h].replacement;
                     VirtualProtect(&thunk->u1.Function,
                                    sizeof(thunk->u1.Function),
                                    old_protection,
@@ -420,7 +429,17 @@ static FARPROC WINAPI traced_get_proc_address(HMODULE module, LPCSTR name)
         return NULL;
     }
     result = g_original_get_proc_address(module, name);
-    if (module != g_real_driver || (uintptr_t)name <= UINT16_MAX) {
+    if ((uintptr_t)name <= UINT16_MAX) {
+        return result;
+    }
+    /* PhysX 3 GPU and APEX load "nvcuda.dll" by name, get this proxy and fail
+     * if any entry point is missing: give them the real driver's. */
+    if (module == g_self_module && result == NULL && g_real_driver != NULL) {
+        result = g_original_get_proc_address(g_real_driver, name);
+        trace_log("GetProcAddress proxy name=%s untraced=1 found=%d", name, result != NULL);
+        return result;
+    }
+    if (module != g_real_driver) {
         return result;
     }
     replacement = g_original_get_proc_address(g_self_module, name);
@@ -444,7 +463,7 @@ static int capture_sync(void)
     return fn != NULL ? (int)fn() : -1;
 }
 
-static int capture_dtoh(void *destination, uint32_t source, uint32_t bytes)
+static int capture_dtoh(void *destination, uint64_t source, size_t bytes)
 {
     typedef CUresult(CUDAAPI *function_type)(void *, CUdeviceptr, size_t);
     function_type fn = (function_type)resolve_symbol("cuMemcpyDtoH_v2");
@@ -1152,9 +1171,9 @@ PXVK_EXPORT CUresult CUDAAPI cuMemAlloc_v2(CUdeviceptr *pointer, size_t size)
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemAlloc_v2");
     {
         CUresult result = real_function(pointer, size);
-        if (result == CUDA_SUCCESS && pointer != NULL) capture_note_alloc((uint32_t)*pointer, (uint32_t)size);
-        trace_log("cuMemAlloc_v2 pointer=%08lx bytes=%lu result=%d",
-                  pointer != NULL ? (unsigned long)*pointer : 0,
+        if (result == CUDA_SUCCESS && pointer != NULL) capture_note_alloc(*pointer, size);
+        trace_log("cuMemAlloc_v2 pointer=%08llx bytes=%lu result=%d",
+                  pointer != NULL ? (unsigned long long)*pointer : 0,
                   (unsigned long)size,
                   (int)result);
         return result;
@@ -1178,8 +1197,8 @@ PXVK_EXPORT CUresult CUDAAPI cuMemFree_v2(CUdeviceptr pointer)
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemFree_v2");
     {
         CUresult result = real_function(pointer);
-        if (result == CUDA_SUCCESS) capture_note_free((uint32_t)pointer);
-        trace_log("cuMemFree_v2 pointer=%08lx result=%d", (unsigned long)pointer, (int)result);
+        if (result == CUDA_SUCCESS) capture_note_free(pointer);
+        trace_log("cuMemFree_v2 pointer=%08llx result=%d", (unsigned long long)pointer, (int)result);
         return result;
     }
 }
@@ -1194,7 +1213,7 @@ PXVK_EXPORT CUresult CUDAAPI cuMemcpyHtoDAsync_v2(
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpyHtoDAsync_v2");
     InterlockedIncrement(&g_host_to_device_calls);
     InterlockedExchangeAdd64(&g_host_to_device_bytes, (LONG64)size);
-    API_LOG("htod_async dst=%08lx bytes=%lu", (unsigned long)destination, (unsigned long)size);
+    API_LOG("htod_async dst=%08llx bytes=%lu", (unsigned long long)destination, (unsigned long)size);
     return real_function(destination, source, size, stream);
 }
 
@@ -1208,7 +1227,7 @@ PXVK_EXPORT CUresult CUDAAPI cuMemcpyDtoHAsync_v2(
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpyDtoHAsync_v2");
     InterlockedIncrement(&g_device_to_host_calls);
     InterlockedExchangeAdd64(&g_device_to_host_bytes, (LONG64)size);
-    API_LOG("dtoh_async src=%08lx bytes=%lu", (unsigned long)source, (unsigned long)size);
+    API_LOG("dtoh_async src=%08llx bytes=%lu", (unsigned long long)source, (unsigned long)size);
     return real_function(destination, source, size, stream);
 }
 
@@ -1222,7 +1241,7 @@ PXVK_EXPORT CUresult CUDAAPI cuMemcpyDtoDAsync_v2(
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpyDtoDAsync_v2");
     InterlockedIncrement(&g_device_to_device_calls);
     InterlockedExchangeAdd64(&g_device_to_device_bytes, (LONG64)size);
-    API_LOG("dtod_async dst=%08lx src=%08lx bytes=%lu", (unsigned long)destination, (unsigned long)source, (unsigned long)size);
+    API_LOG("dtod_async dst=%08llx src=%08llx bytes=%lu", (unsigned long long)destination, (unsigned long long)source, (unsigned long)size);
     return real_function(destination, source, size, stream);
 }
 
@@ -1231,7 +1250,7 @@ PXVK_EXPORT CUresult CUDAAPI cuMemsetD8_v2(CUdeviceptr destination, unsigned cha
     typedef CUresult(CUDAAPI *function_type)(CUdeviceptr, unsigned char, size_t);
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemsetD8_v2");
     InterlockedIncrement(&g_memset_calls);
-    API_LOG("memset dst=%08lx value=%u bytes=%lu", (unsigned long)destination, (unsigned)value, (unsigned long)count);
+    API_LOG("memset dst=%08llx value=%u bytes=%lu", (unsigned long long)destination, (unsigned)value, (unsigned long)count);
     return real_function(destination, value, count);
 }
 
@@ -1280,8 +1299,8 @@ PXVK_EXPORT CUresult CUDAAPI cuTexRefSetAddress_v2(
     typedef CUresult(CUDAAPI *function_type)(size_t *, CUtexref, CUdeviceptr, size_t);
     RESOLVE_OR_RETURN(function_type, real_function, "cuTexRefSetAddress_v2");
     InterlockedIncrement(&g_texture_calls);
-    API_LOG("texbind ref=%p ptr=%08lx bytes=%lu", (void *)texture, (unsigned long)pointer, (unsigned long)size);
-    capture_note_texref_address(texture, (uint32_t)pointer, (uint32_t)size);
+    API_LOG("texbind ref=%p ptr=%08llx bytes=%lu", (void *)texture, (unsigned long long)pointer, (unsigned long)size);
+    capture_note_texref_address(texture, pointer, size);
     return real_function(byte_offset, texture, pointer, size);
 }
 
@@ -1374,13 +1393,20 @@ DEFINE_FORWARDER_1(cuDeviceGetCount, int *, count)
 DEFINE_FORWARDER_2(cuDeviceGet, CUdevice *, device, int, ordinal)
 DEFINE_FORWARDER_3(cuDeviceGetName, char *, name, int, length, CUdevice, device)
 DEFINE_FORWARDER_2(cuDeviceTotalMem_v2, size_t *, bytes, CUdevice, device)
-DEFINE_FORWARDER_3(cuDeviceGetAttribute,
-                   int *,
-                   value,
-                   CUdevice_attribute,
-                   attribute,
-                   CUdevice,
-                   device)
+static bool first_seen(const char *text);
+PXVK_EXPORT CUresult CUDAAPI cuDeviceGetAttribute(int *value, CUdevice_attribute attribute, CUdevice device)
+{
+    typedef CUresult(CUDAAPI *function_type)(int *, CUdevice_attribute, CUdevice);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuDeviceGetAttribute");
+    {
+        char text[96];
+        CUresult r = real_function(value, attribute, device);
+        snprintf(text, sizeof(text), "cuDeviceGetAttribute device=%d attribute=%d value=%d result=%d", (int)device,
+                 (int)attribute, (r == CUDA_SUCCESS && value) ? *value : 0, (int)r);
+        if (first_seen(text)) trace_log("%s", text);
+        return r;
+    }
+}
 DEFINE_FORWARDER_1(cuCtxGetCurrent, CUcontext *, context)
 DEFINE_FORWARDER_1(cuCtxGetDevice, CUdevice *, device)
 DEFINE_FORWARDER_2(cuCtxGetApiVersion, CUcontext, context, unsigned int *, version)
@@ -1394,7 +1420,7 @@ PXVK_EXPORT CUresult CUDAAPI cuModuleGetGlobal_v2(
         CUresult result = real_function(pointer, &size, module, name);
         if (bytes != NULL) *bytes = size;
         if (result == CUDA_SUCCESS && pointer != NULL && name != NULL)
-            capture_note_global(module, name, (uint32_t)*pointer, (uint32_t)size);
+            capture_note_global(module, name, *pointer, size);
         return result;
     }
 }
@@ -1539,9 +1565,9 @@ PXVK_EXPORT CUresult CUDAAPI cuMemAlloc(CUdeviceptr *pointer, size_t size)
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemAlloc");
     {
         CUresult result = real_function(pointer, size);
-        if (result == CUDA_SUCCESS && pointer != NULL) capture_note_alloc((uint32_t)*pointer, (uint32_t)size);
-        trace_log("cuMemAlloc pointer=%08lx bytes=%lu result=%d",
-                  pointer != NULL ? (unsigned long)*pointer : 0, (unsigned long)size, (int)result);
+        if (result == CUDA_SUCCESS && pointer != NULL) capture_note_alloc(*pointer, size);
+        trace_log("cuMemAlloc pointer=%08llx bytes=%lu result=%d",
+                  pointer != NULL ? (unsigned long long)*pointer : 0, (unsigned long)size, (int)result);
         return result;
     }
 }
@@ -1552,8 +1578,8 @@ PXVK_EXPORT CUresult CUDAAPI cuMemFree(CUdeviceptr pointer)
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemFree");
     {
         CUresult result = real_function(pointer);
-        if (result == CUDA_SUCCESS) capture_note_free((uint32_t)pointer);
-        trace_log("cuMemFree pointer=%08lx result=%d", (unsigned long)pointer, (int)result);
+        if (result == CUDA_SUCCESS) capture_note_free(pointer);
+        trace_log("cuMemFree pointer=%08llx result=%d", (unsigned long long)pointer, (int)result);
         return result;
     }
 }
@@ -1656,21 +1682,21 @@ PXVK_EXPORT CUresult CUDAAPI cuMemcpyHtoD_v2(CUdeviceptr d, const void *s, size_
 {
     typedef CUresult(CUDAAPI *function_type)(CUdeviceptr, const void *, size_t);
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpyHtoD_v2");
-    API_LOG("htod dst=%08lx bytes=%lu", (unsigned long)d, (unsigned long)n);
+    API_LOG("htod dst=%08llx bytes=%lu", (unsigned long long)d, (unsigned long)n);
     return real_function(d, s, n);
 }
 PXVK_EXPORT CUresult CUDAAPI cuMemcpyDtoH_v2(void *d, CUdeviceptr s, size_t n)
 {
     typedef CUresult(CUDAAPI *function_type)(void *, CUdeviceptr, size_t);
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpyDtoH_v2");
-    API_LOG("dtoh src=%08lx bytes=%lu", (unsigned long)s, (unsigned long)n);
+    API_LOG("dtoh src=%08llx bytes=%lu", (unsigned long long)s, (unsigned long)n);
     return real_function(d, s, n);
 }
 PXVK_EXPORT CUresult CUDAAPI cuMemcpyDtoD_v2(CUdeviceptr d, CUdeviceptr s, size_t n)
 {
     typedef CUresult(CUDAAPI *function_type)(CUdeviceptr, CUdeviceptr, size_t);
     RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpyDtoD_v2");
-    API_LOG("dtod dst=%08lx src=%08lx bytes=%lu", (unsigned long)d, (unsigned long)s, (unsigned long)n);
+    API_LOG("dtod dst=%08llx src=%08llx bytes=%lu", (unsigned long long)d, (unsigned long long)s, (unsigned long)n);
     return real_function(d, s, n);
 }
 PXVK_EXPORT CUresult CUDAAPI cuEventRecord(CUevent e, CUstream st)
@@ -1751,6 +1777,47 @@ static bool interop_should_log(volatile LONG *counter, LONG *ordinal)
     return *ordinal <= INTEROP_LOG_FIRST || *ordinal % INTEROP_LOG_EVERY == 0;
 }
 
+/* True the first time it sees this text: per-frame calls with many distinct
+ * configurations (texture and surface objects, 3D copies) log each
+ * configuration once. Once the table is full, new ones go unlogged. */
+#define SEEN_CAPACITY 65536u
+static bool first_seen(const char *text)
+{
+    static uint64_t seen[SEEN_CAPACITY];
+    static unsigned int count;
+    uint64_t hash = 14695981039346656037ull; /* FNV-1a */
+    unsigned int slot;
+    bool fresh = false;
+    for (; *text != '\0'; ++text) hash = (hash ^ (unsigned char)*text) * 1099511628211ull;
+    if (hash == 0) hash = 1;
+    EnterCriticalSection(&g_lock);
+    for (slot = (unsigned int)hash % SEEN_CAPACITY; seen[slot] != 0 && seen[slot] != hash;)
+        slot = (slot + 1) % SEEN_CAPACITY;
+    if (seen[slot] == 0 && count < SEEN_CAPACITY / 2) {
+        seen[slot] = hash;
+        ++count;
+        fresh = true;
+    }
+    LeaveCriticalSection(&g_lock);
+    return fresh;
+}
+
+#define ARRAY_TEXT 128
+static const char *describe_array(CUarray array, char *text, size_t size)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUDA_ARRAY3D_DESCRIPTOR *, CUarray);
+    function_type get = (function_type)resolve_symbol("cuArray3DGetDescriptor_v2");
+    CUDA_ARRAY3D_DESCRIPTOR d;
+    memset(&d, 0, sizeof(d));
+    if (array == NULL || get == NULL || get(&d, array) != CUDA_SUCCESS)
+        snprintf(text, size, "array=none");
+    else
+        snprintf(text, size, "size=%llux%llux%llu format=0x%x channels=%u array_flags=0x%x",
+                 (unsigned long long)d.Width, (unsigned long long)d.Height, (unsigned long long)d.Depth,
+                 (unsigned int)d.Format, d.NumChannels, d.Flags);
+    return text;
+}
+
 #define DEFINE_INTEROP_CTX_CREATE(name)                                                   \
     PXVK_EXPORT CUresult CUDAAPI name(CUcontext *context, CUdevice *device,               \
                                       unsigned int flags, void *graphics_device)          \
@@ -1798,7 +1865,64 @@ PXVK_EXPORT CUresult CUDAAPI cuD3D11CtxCreateOnDevice(CUcontext *context, unsign
     }
 DEFINE_INTEROP_REGISTER(cuGraphicsD3D9RegisterResource)
 DEFINE_INTEROP_REGISTER(cuGraphicsD3D10RegisterResource)
-DEFINE_INTEROP_REGISTER(cuGraphicsD3D11RegisterResource)
+
+/* What the game shares: a buffer or texture, its size, format and flags. */
+static void describe_d3d11_resource(void *object, char *text, size_t size)
+{
+    ID3D11Resource *resource = object;
+    D3D11_RESOURCE_DIMENSION dimension = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    snprintf(text, size, "null");
+    if (resource == NULL) return;
+    ID3D11Resource_GetType(resource, &dimension);
+    if (dimension == D3D11_RESOURCE_DIMENSION_BUFFER) {
+        D3D11_BUFFER_DESC d;
+        ID3D11Buffer_GetDesc((ID3D11Buffer *)resource, &d);
+        snprintf(text, size, "buffer bytes=%u stride=%u usage=%d bind=0x%x cpu=0x%x misc=0x%x", d.ByteWidth,
+                 d.StructureByteStride, (int)d.Usage, d.BindFlags, d.CPUAccessFlags, d.MiscFlags);
+    } else if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+        D3D11_TEXTURE2D_DESC d;
+        ID3D11Texture2D_GetDesc((ID3D11Texture2D *)resource, &d);
+        snprintf(text, size, "texture2d size=%ux%u array=%u mips=%u dxgi_format=%d samples=%u usage=%d bind=0x%x cpu=0x%x misc=0x%x",
+                 d.Width, d.Height, d.ArraySize, d.MipLevels, (int)d.Format, d.SampleDesc.Count, (int)d.Usage,
+                 d.BindFlags, d.CPUAccessFlags, d.MiscFlags);
+    } else if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D) {
+        D3D11_TEXTURE3D_DESC d;
+        ID3D11Texture3D_GetDesc((ID3D11Texture3D *)resource, &d);
+        snprintf(text, size, "texture3d size=%ux%ux%u mips=%u dxgi_format=%d usage=%d bind=0x%x cpu=0x%x misc=0x%x",
+                 d.Width, d.Height, d.Depth, d.MipLevels, (int)d.Format, (int)d.Usage, d.BindFlags,
+                 d.CPUAccessFlags, d.MiscFlags);
+    } else {
+        snprintf(text, size, "dimension=%d", (int)dimension);
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuGraphicsD3D11RegisterResource(CUgraphicsResource *resource, void *object,
+                                                             unsigned int flags)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUgraphicsResource *, void *, unsigned int);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuGraphicsD3D11RegisterResource");
+    {
+        char text[256];
+        CUresult r;
+        describe_d3d11_resource(object, text, sizeof(text));
+        r = real_function(resource, object, flags);
+        trace_log("interop cuGraphicsD3D11RegisterResource object=%p flags=%u resource=%p result=%d %s", object,
+                  flags, (r == CUDA_SUCCESS && resource) ? (void *)*resource : NULL, (int)r, text);
+        return r;
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuD3D11GetDevice(CUdevice *device, void *adapter)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUdevice *, void *);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuD3D11GetDevice");
+    {
+        CUresult r = real_function(device, adapter);
+        trace_log("interop cuD3D11GetDevice adapter=%p device=%d result=%d", adapter,
+                  (r == CUDA_SUCCESS && device) ? (int)*device : -1, (int)r);
+        return r;
+    }
+}
 
 PXVK_EXPORT CUresult CUDAAPI cuGraphicsGLRegisterBuffer(CUgraphicsResource *resource,
                                                         unsigned int buffer, unsigned int flags)
@@ -1859,9 +1983,9 @@ PXVK_EXPORT CUresult CUDAAPI cuGraphicsResourceGetMappedPointer_v2(CUdeviceptr *
         CUresult r = real_function(pointer, size, resource);
         LONG n;
         if (interop_should_log(&g_interop_pointer_calls, &n))
-            trace_log("interop cuGraphicsResourceGetMappedPointer_v2 n=%ld resource=%p pointer=%08lx bytes=%lu result=%d",
+            trace_log("interop cuGraphicsResourceGetMappedPointer_v2 n=%ld resource=%p pointer=%08llx bytes=%lu result=%d",
                       (long)n, (void *)resource,
-                      (r == CUDA_SUCCESS && pointer) ? (unsigned long)*pointer : 0ul,
+                      (r == CUDA_SUCCESS && pointer) ? (unsigned long long)*pointer : 0ull,
                       (r == CUDA_SUCCESS && size) ? (unsigned long)*size : 0ul, (int)r);
         return r;
     }
@@ -1874,11 +1998,13 @@ PXVK_EXPORT CUresult CUDAAPI cuGraphicsSubResourceGetMappedArray(CUarray *array,
     RESOLVE_OR_RETURN(function_type, real_function, "cuGraphicsSubResourceGetMappedArray");
     {
         CUresult r = real_function(array, resource, index, level);
+        char text[ARRAY_TEXT];
         LONG n;
         if (interop_should_log(&g_interop_array_calls, &n))
-            trace_log("interop cuGraphicsSubResourceGetMappedArray n=%ld resource=%p index=%u level=%u array=%p result=%d",
+            trace_log("interop cuGraphicsSubResourceGetMappedArray n=%ld resource=%p index=%u level=%u array=%p result=%d %s",
                       (long)n, (void *)resource, index, level,
-                      (r == CUDA_SUCCESS && array) ? (void *)*array : NULL, (int)r);
+                      (r == CUDA_SUCCESS && array) ? (void *)*array : NULL, (int)r,
+                      describe_array((r == CUDA_SUCCESS && array) ? *array : NULL, text, sizeof(text)));
         return r;
     }
 }
@@ -1903,11 +2029,11 @@ static void log_memcpy2d(const char *name, LONG n, const CUDA_MEMCPY2D *c, CUres
         trace_log("interop %s n=%ld copy=null result=%d", name, (long)n, (int)r);
         return;
     }
-    trace_log("interop %s n=%ld src_type=%d dst_type=%d src=%08lx/%p dst=%08lx/%p "
+    trace_log("interop %s n=%ld src_type=%d dst_type=%d src=%08llx/%p dst=%08llx/%p "
               "src_pitch=%lu dst_pitch=%lu width_bytes=%lu height=%lu result=%d",
               name, (long)n, (int)c->srcMemoryType, (int)c->dstMemoryType,
-              (unsigned long)c->srcDevice, (void *)c->srcArray,
-              (unsigned long)c->dstDevice, (void *)c->dstArray,
+              (unsigned long long)c->srcDevice, (void *)c->srcArray,
+              (unsigned long long)c->dstDevice, (void *)c->dstArray,
               (unsigned long)c->srcPitch, (unsigned long)c->dstPitch,
               (unsigned long)c->WidthInBytes, (unsigned long)c->Height, (int)r);
 }
@@ -1981,6 +2107,189 @@ DEFINE_FORWARDER_1(cuStreamDestroy_v2, CUstream, stream)
 /* The same for the APEX 1.3 GPU modules (Particles, TurbulenceFS,
  * ClothingGPU). */
 DEFINE_FORWARDER_2(cuArray3DGetDescriptor_v2, CUDA_ARRAY3D_DESCRIPTOR *, descriptor, CUarray, array)
+DEFINE_FORWARDER_2(cuFuncSetCacheConfig, CUfunction, function, CUfunc_cache, config)
+DEFINE_FORWARDER_3(cuTexRefGetFormat, CUarray_format *, format, int *, components, CUtexref, texture)
+DEFINE_FORWARDER_3(cuStreamWaitEvent, CUstream, stream, CUevent, event, unsigned int, flags)
+DEFINE_FORWARDER_2(cuCtxGetStreamPriorityRange, int *, least, int *, greatest)
+DEFINE_FORWARDER_2(cuMemAllocHost_v2, void **, pointer, size_t, bytes)
+DEFINE_FORWARDER_2(cuMemGetInfo_v2, size_t *, free_bytes, size_t *, total_bytes)
+DEFINE_FORWARDER_1(cuTexObjectDestroy, CUtexObject, object)
+DEFINE_FORWARDER_1(cuSurfObjectDestroy, CUsurfObject, object)
 DEFINE_FORWARDER_3(cuFuncGetAttribute, int *, value, CUfunction_attribute, attribute, CUfunction, function)
-DEFINE_FORWARDER_1(cuMemcpy3D_v2, const CUDA_MEMCPY3D *, copy)
 DEFINE_FORWARDER_3(cuMemsetD32_v2, CUdeviceptr, destination, unsigned int, value, size_t, count)
+
+PXVK_EXPORT CUresult CUDAAPI cuStreamCreateWithPriority(CUstream *stream, unsigned int flags, int priority)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUstream *, unsigned int, int);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuStreamCreateWithPriority");
+    {
+        CUresult r = real_function(stream, flags, priority);
+        trace_log("cuStreamCreateWithPriority stream=%p flags=%u priority=%d result=%d",
+                  (r == CUDA_SUCCESS && stream) ? (void *)*stream : NULL, flags, priority, (int)r);
+        return r;
+    }
+}
+
+/* CUDA arrays and the texture and surface objects on them: APEX Turbulence's
+ * dynamic grid (Batman: Arkham Knight) simulates smoke in 3D arrays. Lines
+ * start with "array". */
+PXVK_EXPORT CUresult CUDAAPI cuArray3DCreate_v2(CUarray *array, const CUDA_ARRAY3D_DESCRIPTOR *descriptor)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUarray *, const CUDA_ARRAY3D_DESCRIPTOR *);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuArray3DCreate_v2");
+    {
+        char text[ARRAY_TEXT];
+        CUresult r = real_function(array, descriptor);
+        CUarray created = (r == CUDA_SUCCESS && array) ? *array : NULL;
+        trace_log("array cuArray3DCreate_v2 array=%p result=%d %s", (void *)created, (int)r,
+                  describe_array(created, text, sizeof(text)));
+        return r;
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuArrayCreate_v2(CUarray *array, const CUDA_ARRAY_DESCRIPTOR *descriptor)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUarray *, const CUDA_ARRAY_DESCRIPTOR *);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuArrayCreate_v2");
+    {
+        char text[ARRAY_TEXT];
+        CUresult r = real_function(array, descriptor);
+        CUarray created = (r == CUDA_SUCCESS && array) ? *array : NULL;
+        trace_log("array cuArrayCreate_v2 array=%p result=%d %s", (void *)created, (int)r,
+                  describe_array(created, text, sizeof(text)));
+        return r;
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuArrayDestroy(CUarray array)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUarray);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuArrayDestroy");
+    {
+        CUresult r = real_function(array);
+        trace_log("array cuArrayDestroy array=%p result=%d", (void *)array, (int)r);
+        return r;
+    }
+}
+
+static void describe_resource(const CUDA_RESOURCE_DESC *d, char *text, size_t size)
+{
+    char array[ARRAY_TEXT];
+    if (d == NULL)
+        snprintf(text, size, "resource=null");
+    else if (d->resType == CU_RESOURCE_TYPE_ARRAY)
+        snprintf(text, size, "resource=array %s", describe_array(d->res.array.hArray, array, sizeof(array)));
+    else if (d->resType == CU_RESOURCE_TYPE_LINEAR)
+        snprintf(text, size, "resource=linear format=0x%x channels=%u bytes=%llu", (unsigned int)d->res.linear.format,
+                 d->res.linear.numChannels, (unsigned long long)d->res.linear.sizeInBytes);
+    else
+        snprintf(text, size, "resource=type%d", (int)d->resType);
+}
+
+static volatile LONG g_texture_objects, g_surface_objects, g_memcpy3d_calls, g_texref_arrays;
+
+/* A new configuration, or every INTEROP_LOG_EVERY-th call. */
+static bool configuration_should_log(const char *text, volatile LONG *counter, LONG *ordinal)
+{
+    *ordinal = InterlockedIncrement(counter);
+    return first_seen(text) || *ordinal % INTEROP_LOG_EVERY == 0;
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuTexObjectCreate(CUtexObject *object, const CUDA_RESOURCE_DESC *resource,
+                                               const CUDA_TEXTURE_DESC *texture, const CUDA_RESOURCE_VIEW_DESC *view)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUtexObject *, const CUDA_RESOURCE_DESC *, const CUDA_TEXTURE_DESC *,
+                                             const CUDA_RESOURCE_VIEW_DESC *);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuTexObjectCreate");
+    {
+        char source[256], text[512];
+        LONG n;
+        CUresult r = real_function(object, resource, texture, view);
+        describe_resource(resource, source, sizeof(source));
+        snprintf(text, sizeof(text), "cuTexObjectCreate %s address=%d,%d,%d filter=%d flags=0x%x view=%d result=%d", source,
+                 texture ? (int)texture->addressMode[0] : -1, texture ? (int)texture->addressMode[1] : -1,
+                 texture ? (int)texture->addressMode[2] : -1, texture ? (int)texture->filterMode : -1,
+                 texture ? texture->flags : 0, view ? (int)view->format : -1, (int)r);
+        if (configuration_should_log(text, &g_texture_objects, &n)) trace_log("array n=%ld %s", (long)n, text);
+        return r;
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuSurfObjectCreate(CUsurfObject *object, const CUDA_RESOURCE_DESC *resource)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUsurfObject *, const CUDA_RESOURCE_DESC *);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuSurfObjectCreate");
+    {
+        char source[256], text[320];
+        LONG n;
+        CUresult r = real_function(object, resource);
+        describe_resource(resource, source, sizeof(source));
+        snprintf(text, sizeof(text), "cuSurfObjectCreate %s result=%d", source, (int)r);
+        if (configuration_should_log(text, &g_surface_objects, &n)) trace_log("array n=%ld %s", (long)n, text);
+        return r;
+    }
+}
+
+/* Sampling state is set on the reference separately, so it is read back here. */
+PXVK_EXPORT CUresult CUDAAPI cuTexRefSetArray(CUtexref texture, CUarray array, unsigned int flags)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUtexref, CUarray, unsigned int);
+    typedef CUresult(CUDAAPI *filter_fn)(CUfilter_mode *, CUtexref);
+    typedef CUresult(CUDAAPI *address_fn)(CUaddress_mode *, CUtexref, int);
+    typedef CUresult(CUDAAPI *flags_fn)(unsigned int *, CUtexref);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuTexRefSetArray");
+    {
+        char source[ARRAY_TEXT], text[384];
+        LONG n;
+        CUfilter_mode filter = 0;
+        CUaddress_mode address[3] = {0};
+        unsigned int state = 0;
+        filter_fn get_filter = (filter_fn)resolve_symbol("cuTexRefGetFilterMode");
+        address_fn get_address = (address_fn)resolve_symbol("cuTexRefGetAddressMode");
+        flags_fn get_flags = (flags_fn)resolve_symbol("cuTexRefGetFlags");
+        CUresult r = real_function(texture, array, flags);
+        if (get_filter) get_filter(&filter, texture);
+        for (int i = 0; get_address && i < 3; ++i) get_address(&address[i], texture, i);
+        if (get_flags) get_flags(&state, texture);
+        snprintf(text, sizeof(text), "cuTexRefSetArray ref=%p %s address=%d,%d,%d filter=%d flags=0x%x result=%d",
+                 (void *)texture, describe_array(array, source, sizeof(source)), (int)address[0], (int)address[1],
+                 (int)address[2], (int)filter, state, (int)r);
+        if (configuration_should_log(text, &g_texref_arrays, &n)) trace_log("array n=%ld %s", (long)n, text);
+        return r;
+    }
+}
+
+static void log_memcpy3d(const char *name, const CUDA_MEMCPY3D *c, CUresult r)
+{
+    char text[384];
+    LONG n;
+    if (c == NULL) return;
+    snprintf(text, sizeof(text), "%s src_type=%d dst_type=%d src_at=%llu,%llu,%llu dst_at=%llu,%llu,%llu "
+             "bytes=%llux%llux%llu result=%d", name, (int)c->srcMemoryType, (int)c->dstMemoryType,
+             (unsigned long long)c->srcXInBytes, (unsigned long long)c->srcY, (unsigned long long)c->srcZ,
+             (unsigned long long)c->dstXInBytes, (unsigned long long)c->dstY, (unsigned long long)c->dstZ,
+             (unsigned long long)c->WidthInBytes, (unsigned long long)c->Height, (unsigned long long)c->Depth, (int)r);
+    if (configuration_should_log(text, &g_memcpy3d_calls, &n)) trace_log("array n=%ld %s", (long)n, text);
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuMemcpy3D_v2(const CUDA_MEMCPY3D *copy)
+{
+    typedef CUresult(CUDAAPI *function_type)(const CUDA_MEMCPY3D *);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpy3D_v2");
+    {
+        CUresult r = real_function(copy);
+        log_memcpy3d("cuMemcpy3D_v2", copy, r);
+        return r;
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuMemcpy3DAsync_v2(const CUDA_MEMCPY3D *copy, CUstream stream)
+{
+    typedef CUresult(CUDAAPI *function_type)(const CUDA_MEMCPY3D *, CUstream);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuMemcpy3DAsync_v2");
+    {
+        CUresult r = real_function(copy, stream);
+        log_memcpy3d("cuMemcpy3DAsync_v2", copy, r);
+        return r;
+    }
+}

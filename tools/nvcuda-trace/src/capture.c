@@ -12,7 +12,9 @@
  *   capture_NNNNNN.after   sparse memory image after the launch
  *
  * Sparse images are a sequence of {u32 address, u32 bytes, data} records
- * covering only 4 KiB pages that contain a nonzero byte.
+ * covering only 4 KiB pages that contain a nonzero byte. 64-bit processes
+ * write {u64 address, u64 bytes, data} records instead, with 16-digit
+ * addresses in the metadata, marked by a first line "pointer_bits 64".
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -26,12 +28,17 @@
 #define CAPTURE_MAX_RANGES 1024
 #define CAPTURE_SPEC_BYTES 16384
 #define CAPTURE_PAGE 4096u
+#ifdef _WIN64
+#define CAPTURE_ADDRESS "%016llx"
+#else
+#define CAPTURE_ADDRESS "%08llx"
+#endif
 
 typedef struct record {
     struct record *next;
-    uintptr_t key;    /* handle or device address */
+    uint64_t key;     /* handle or device address */
     uintptr_t owner;  /* module handle */
-    uint32_t base, size;
+    uint64_t base, size;
     int format, components;
     unsigned int ordinal;
     char name[512];
@@ -92,14 +99,14 @@ static wchar_t g_directory[1024];
 static capture_sync_fn g_sync;
 static capture_dtoh_fn g_dtoh;
 
-static record *find(record *list, uintptr_t key)
+static record *find(record *list, uint64_t key)
 {
     for (; list != NULL; list = list->next)
         if (list->key == key) return list;
     return NULL;
 }
 
-static record *upsert(record **list, uintptr_t key)
+static record *upsert(record **list, uint64_t key)
 {
     record *r = find(*list, key);
     if (r != NULL) return r;
@@ -109,6 +116,18 @@ static record *upsert(record **list, uintptr_t key)
     r->next = *list;
     *list = r;
     return r;
+}
+
+static void remove_key(record **list, uint64_t key)
+{
+    for (record **link = list; *link != NULL; link = &(*link)->next) {
+        if ((*link)->key == key) {
+            record *dead = *link;
+            *link = dead->next;
+            free(dead);
+            return;
+        }
+    }
 }
 
 void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_dtoh_fn dtoh)
@@ -191,7 +210,7 @@ void capture_note_function(void *function, void *module, const char *name)
     LeaveCriticalSection(&g_capture_lock);
 }
 
-void capture_note_alloc(uint32_t base, uint32_t size)
+void capture_note_alloc(uint64_t base, uint64_t size)
 {
     record *r;
     EnterCriticalSection(&g_capture_lock);
@@ -203,17 +222,10 @@ void capture_note_alloc(uint32_t base, uint32_t size)
     LeaveCriticalSection(&g_capture_lock);
 }
 
-void capture_note_free(uint32_t base)
+void capture_note_free(uint64_t base)
 {
     EnterCriticalSection(&g_capture_lock);
-    for (record **link = &g_allocations; *link != NULL; link = &(*link)->next) {
-        if ((*link)->key == base) {
-            record *dead = *link;
-            *link = dead->next;
-            free(dead);
-            break;
-        }
-    }
+    remove_key(&g_allocations, base);
     LeaveCriticalSection(&g_capture_lock);
 }
 
@@ -236,14 +248,7 @@ void capture_forget_module(void *module)
     remove_owned(&g_globals, (uintptr_t)module, false);
     remove_owned(&g_texrefs, (uintptr_t)module, false);
     remove_owned(&g_functions, (uintptr_t)module, false);
-    for (record **link = &g_modules; *link != NULL; link = &(*link)->next) {
-        if ((*link)->key == (uintptr_t)module) {
-            record *dead = *link;
-            *link = dead->next;
-            free(dead);
-            break;
-        }
-    }
+    remove_key(&g_modules, (uintptr_t)module);
     LeaveCriticalSection(&g_capture_lock);
 }
 
@@ -258,7 +263,7 @@ void capture_forget_all(void)
     LeaveCriticalSection(&g_capture_lock);
 }
 
-void capture_note_global(void *module, const char *name, uint32_t base, uint32_t size)
+void capture_note_global(void *module, const char *name, uint64_t base, uint64_t size)
 {
     record *r;
     EnterCriticalSection(&g_capture_lock);
@@ -284,7 +289,7 @@ void capture_note_texref(void *texref, void *module, const char *name)
     LeaveCriticalSection(&g_capture_lock);
 }
 
-void capture_note_texref_address(void *texref, uint32_t base, uint32_t bytes)
+void capture_note_texref_address(void *texref, uint64_t base, uint64_t bytes)
 {
     record *r;
     EnterCriticalSection(&g_capture_lock);
@@ -315,30 +320,30 @@ static FILE *open_file(unsigned int ordinal, const wchar_t *suffix)
     return _wfopen(path, L"wb");
 }
 
-static void write_region(FILE *file, uint32_t base, uint32_t size, unsigned char *buffer)
+static void write_region(FILE *file, uint64_t base, uint64_t size, unsigned char *buffer)
 {
-    if (g_dtoh(buffer, base, size) != 0) return;
+    if (g_dtoh(buffer, base, (size_t)size) != 0) return;
     /* Emit runs of nonzero pages. */
-    for (uint32_t page = 0; page < size;) {
-        uint32_t length = size - page < CAPTURE_PAGE ? size - page : CAPTURE_PAGE;
+    for (uint64_t page = 0; page < size;) {
+        uint64_t length = size - page < CAPTURE_PAGE ? size - page : CAPTURE_PAGE;
         bool nonzero = false;
-        for (uint32_t i = 0; i < length && !nonzero; ++i) nonzero = buffer[page + i] != 0;
+        for (uint64_t i = 0; i < length && !nonzero; ++i) nonzero = buffer[page + i] != 0;
         if (!nonzero) {
             page += length;
             continue;
         }
-        uint32_t run_end = page + length;
+        uint64_t run_end = page + length;
         while (run_end < size) {
-            uint32_t next = size - run_end < CAPTURE_PAGE ? size - run_end : CAPTURE_PAGE;
+            uint64_t next = size - run_end < CAPTURE_PAGE ? size - run_end : CAPTURE_PAGE;
             bool any = false;
-            for (uint32_t i = 0; i < next && !any; ++i) any = buffer[run_end + i] != 0;
+            for (uint64_t i = 0; i < next && !any; ++i) any = buffer[run_end + i] != 0;
             if (!any) break;
             run_end += next;
         }
         {
-            uint32_t header[2] = {base + page, run_end - page};
+            const uintptr_t header[2] = {(uintptr_t)(base + page), (uintptr_t)(run_end - page)};
             fwrite(header, sizeof(header), 1, file);
-            fwrite(buffer + page, 1, run_end - page, file);
+            fwrite(buffer + page, 1, (size_t)(run_end - page), file);
         }
         page = run_end;
     }
@@ -347,14 +352,14 @@ static void write_region(FILE *file, uint32_t base, uint32_t size, unsigned char
 static void snapshot(unsigned int ordinal, const wchar_t *suffix)
 {
     FILE *file = open_file(ordinal, suffix);
-    uint32_t largest = 0;
+    uint64_t largest = 0;
     unsigned char *buffer;
     if (file == NULL) return;
     for (record *r = g_allocations; r != NULL; r = r->next)
         if (r->size > largest) largest = r->size;
     for (record *r = g_globals; r != NULL; r = r->next)
         if (r->size > largest) largest = r->size;
-    buffer = malloc(largest ? largest : 1);
+    buffer = malloc(largest ? (size_t)largest : 1);
     if (buffer != NULL) {
         for (record *r = g_allocations; r != NULL; r = r->next) write_region(file, r->base, r->size, buffer);
         for (record *r = g_globals; r != NULL; r = r->next) write_region(file, r->base, r->size, buffer);
@@ -401,6 +406,7 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
     module = fn != NULL ? find(g_modules, fn->owner) : NULL;
     meta = open_file(ordinal, L"txt");
     if (meta != NULL) {
+        if (sizeof(void *) == 8) fprintf(meta, "pointer_bits 64\n");
         fprintf(meta, "kernel %s\n", fn != NULL ? fn->name : "?");
         fprintf(meta, "frame %u\nlaunch %u\n", current_frame(), ordinal);
         fprintf(meta, "fatbin %u\n", module != NULL ? module->ordinal : 0u);
@@ -411,12 +417,14 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
         fprintf(meta, "\n");
         for (record *g = g_globals; g != NULL; g = g->next)
             if (fn != NULL && g->owner == fn->owner)
-                fprintf(meta, "global %s %08x %u\n", g->name, g->base, g->size);
+                fprintf(meta, "global %s " CAPTURE_ADDRESS " %llu\n", g->name, (unsigned long long)g->base,
+                        (unsigned long long)g->size);
         for (record *t = g_texrefs; t != NULL; t = t->next)
             if (fn != NULL && t->owner == fn->owner)
-                fprintf(meta, "texref %s %08x %u %d %d\n", t->name, t->base, t->size, t->format, t->components);
+                fprintf(meta, "texref %s " CAPTURE_ADDRESS " %llu %d %d\n", t->name, (unsigned long long)t->base,
+                        (unsigned long long)t->size, t->format, t->components);
         for (record *a = g_allocations; a != NULL; a = a->next)
-            fprintf(meta, "allocation %08x %u\n", a->base, a->size);
+            fprintf(meta, "allocation " CAPTURE_ADDRESS " %llu\n", (unsigned long long)a->base, (unsigned long long)a->size);
         fclose(meta);
     }
     snapshot(ordinal, L"before");

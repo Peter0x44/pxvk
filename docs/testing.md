@@ -70,10 +70,15 @@ replaying works on any Vulkan device.
 Lines starting with `interop` record graphics interop and surface calls
 (D3D/GL context creation, resource registration, map/unmap, 2D copies,
 `cuModuleGetSurfRef`); per-frame ones are logged the first 32 times, then
-every 1,000th. Runtimes that load `nvcuda.dll` by name and bind every entry
+every 1,000th. A registered Direct3D 11 resource is logged with its
+dimensions, format and flags. Lines starting with `array` record CUDA
+arrays, 3D copies and the texture and surface objects on them, each distinct
+configuration once. Runtimes that load `nvcuda.dll` by name and bind every entry
 point from it (PhysX 3 GPU and APEX 1.3 in Batman: Arkham Origins) get the
 proxy itself, so it must export everything they bind; a missing export makes
-them fail with "Failed to bind CUDA API." Pass `--output` as an absolute
+them fail with "Failed to bind CUDA API." Once the tracer has started (the
+first driver call), lookups of an export it lacks return the real driver's,
+logged as `untraced=1`. Pass `--output` as an absolute
 path: a relative one is resolved against the game's working directory.
 `pxvk-replay` re-executes each capture on Vulkan at the original addresses
 and grades the result (EXACT, ok = within 4 ULP / 1e-3 relative, BAD, FAIL).
@@ -87,10 +92,20 @@ and the remaining captures still run.
 ```powershell
 cmake -S tools\nvcuda-trace -B build\nvcuda-trace-mingw -G Ninja -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc
 cmake --build build\nvcuda-trace-mingw
+cmake -S tools\nvcuda-trace -B build\nvcuda-trace-x64 -G Ninja -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc
+cmake --build build\nvcuda-trace-x64
 $env:PXVK_CAPTURE_FRAMES = "150,450,750"
 python tools\bench.py sweep captures --mode capture
 build\x86\pxvk-replay.exe --device nvidia test-output\bench\captures\trace\SampleCloth.exe_<pid>
 ```
+
+The second build traces 64-bit programs; `pxvk-trace.exe` refuses a program
+of the other bitness. Its captures start with `pointer_bits 64` and use
+64-bit addresses and record headers; `pxvk-replay` does not read them yet,
+and no capture includes the contents of CUDA arrays. `ctest` in either
+build folder runs the tracer's own tests on the native driver. On RTX 50
+cards the 32-bit ones fail with `cuInit failed: 100` unless the test program
+is copied to `borderlands2.exe` first, as for opcheck.
 
 Replay options: `--verbose` (show the first wrong words), `--mismatches`
 (every differing word with its grade: ulp4, near, wrong, wrong-int),

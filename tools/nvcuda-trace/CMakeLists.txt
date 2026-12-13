@@ -3,11 +3,10 @@ cmake_minimum_required(VERSION 3.20)
 project(pxvk_nvcuda_trace LANGUAGES C)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "pxvk-nvcuda-trace is a Windows-only x86 DLL")
+    message(FATAL_ERROR "pxvk-nvcuda-trace is a Windows-only DLL")
 endif()
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(FATAL_ERROR "pxvk-nvcuda-trace must be built with a 32-bit compiler")
-endif()
+# Built with a 32-bit (i686) or 64-bit (x86_64) MinGW compiler, to match the
+# traced program.
 
 find_path(
     CUDA_DRIVER_INCLUDE_DIR
@@ -33,7 +32,7 @@ target_include_directories(
 )
 target_compile_features(nvcuda PRIVATE c_std_11)
 target_compile_definitions(nvcuda PRIVATE _WIN32_WINNT=0x0601)
-target_compile_options(nvcuda PRIVATE -Wall -Wextra)
+target_compile_options(nvcuda PRIVATE -Wall -Wextra -Wno-cast-function-type)
 target_link_options(nvcuda PRIVATE -static-libgcc -Wl,--kill-at)
 set_target_properties(nvcuda PROPERTIES PREFIX "" OUTPUT_NAME "nvcuda")
 
@@ -67,5 +66,20 @@ if(BUILD_TESTING)
             --output "${CMAKE_CURRENT_BINARY_DIR}/launcher-smoke-output"
             --
             "$<TARGET_FILE:injected_smoke>"
+    )
+    add_executable(array_smoke tests/array_smoke.c)
+    target_include_directories(array_smoke PRIVATE "${CUDA_DRIVER_INCLUDE_DIR}")
+    target_compile_features(array_smoke PRIVATE c_std_11)
+    target_compile_definitions(array_smoke PRIVATE _WIN32_WINNT=0x0601)
+    target_compile_options(array_smoke PRIVATE -Wall -Wextra)
+    target_link_options(array_smoke PRIVATE -static-libgcc)
+    target_link_libraries(array_smoke PRIVATE d3d11 dxgi)
+    add_test(
+        NAME array_smoke
+        COMMAND
+            pxvk-trace
+            --output "${CMAKE_CURRENT_BINARY_DIR}/array-smoke-output"
+            --
+            "$<TARGET_FILE:array_smoke>"
     )
 endif()
