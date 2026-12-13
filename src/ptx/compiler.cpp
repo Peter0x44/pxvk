@@ -630,11 +630,11 @@ private:
         const bool from32 = from == b_.t_u32() || from == b_.t_f32();
         const bool to32 = to == b_.t_u32() || to == b_.t_f32();
         if (from32 && to32) return b_.value(SpvOpBitcast, to, {value});
-        if (from == b_.t_u64() && to32) {
+        if (b_.is_u64(from) && to32) {
             const std::uint32_t low = b_.value(SpvOpUConvert, b_.t_u32(), {value});
             return to == b_.t_u32() ? low : b_.value(SpvOpBitcast, to, {low});
         }
-        if (from32 && to == b_.t_u64()) {
+        if (from32 && b_.is_u64(to)) {
             const std::uint32_t bits = from == b_.t_u32() ? value : b_.value(SpvOpBitcast, b_.t_u32(), {value});
             return b_.value(SpvOpUConvert, b_.t_u64(), {bits});
         }
@@ -686,7 +686,7 @@ private:
         if (o.kind == Operand::Kind::symbol && o.name == "_") return; // sink
         if (o.kind != Operand::Kind::reg) throw Error("destination must be a register", line);
         // PTX sign-extends signed values into a wider destination register.
-        if (type.kind == 's' && type.bits <= 32 && reg(o.name, line).type_id == b_.t_u64()) {
+        if (type.kind == 's' && type.bits <= 32 && b_.is_u64(reg(o.name, line).type_id)) {
             if (type.bits < 32) value = sign_extend(value, type.bits);
             write_reg(o.name, b_.value(SpvOpSConvert, b_.t_u64(), {value}), b_.t_u64(), line);
             return;
@@ -1627,7 +1627,7 @@ private:
             const std::uint64_t amount = static_cast<std::uint64_t>(amount_op.imm);
             if (amount < width) return b_.value(code, ty, {v, b_.u32(static_cast<std::uint32_t>(amount))});
             if (arithmetic) return b_.value(code, ty, {v, b_.u32(width - 1)});
-            return ty == b_.t_u64() ? b_.constant64(0) : b_.u32(0);
+            return b_.is_u64(ty) ? b_.constant64(0) : b_.u32(0);
         }
         // PTX clamps shift amounts to the register width.
         const std::uint32_t amount = operand(amount_op, Type{'u', 32}, in.line);
@@ -1635,7 +1635,7 @@ private:
         const std::uint32_t shifted = b_.value(code, ty, {v, clamped});
         if (arithmetic) return shifted;
         const std::uint32_t too_far = b_.value(SpvOpUGreaterThanEqual, b_.t_bool(), {amount, b_.u32(width)});
-        const std::uint32_t zero = ty == b_.t_u64() ? b_.constant64(0) : b_.u32(0);
+        const std::uint32_t zero = b_.is_u64(ty) ? b_.constant64(0) : b_.u32(0);
         return b_.value(SpvOpSelect, ty, {too_far, zero, shifted});
     }
 
@@ -1905,9 +1905,10 @@ private:
         }
         if (op == "popc" || op == "brev") {
             // Vulkan only allows 32-bit operands: split 64-bit values.
-            const std::uint32_t u32 = b_.t_u32(), u64 = b_.t_u64();
+            const std::uint32_t u32 = b_.t_u32();
             const std::uint32_t v = src(1);
             if (type.bits == 64) {
+                const std::uint32_t u64 = b_.t_u64();
                 const std::uint32_t lo = b_.value(SpvOpUConvert, u32, {v});
                 const std::uint32_t hi = b_.value(SpvOpUConvert, u32, {b_.value(SpvOpShiftRightLogical, u64, {v, b_.u32(32)})});
                 if (op == "popc") {

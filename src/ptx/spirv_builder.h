@@ -93,6 +93,13 @@ public:
         capability(SpvCapabilityInt64);
         return type(SpvOpTypeInt, {64, 0});
     }
+    // Whether a type is u64, without declaring it: t_u64() adds the Int64
+    // capability, which devices without shaderInt64 do not have.
+    bool is_u64(std::uint32_t type_id) const
+    {
+        const auto found = types_.find({static_cast<std::uint32_t>(SpvOpTypeInt), 64, 0});
+        return found != types_.end() && found->second == type_id;
+    }
     std::uint32_t t_f32() { return type(SpvOpTypeFloat, {32}); }
     std::uint32_t t_vec(std::uint32_t component, std::uint32_t count)
     {
