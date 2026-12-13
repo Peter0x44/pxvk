@@ -345,17 +345,17 @@ static bool patch_module_get_proc_address(HMODULE module)
                     (uintptr_t)current != (uintptr_t)g_import_hooks[h].original) {
                     continue;
                 }
-                if (VirtualProtect(&thunk->u1.Function,
-                                   sizeof(thunk->u1.Function),
-                                   PAGE_READWRITE,
-                                   &old_protection)) {
-                    DWORD ignored;
-                    thunk->u1.Function = (ULONG_PTR)(uintptr_t)g_import_hooks[h].replacement;
-                    VirtualProtect(&thunk->u1.Function,
-                                   sizeof(thunk->u1.Function),
-                                   old_protection,
-                                   &ignored);
-                    patched = true;
+                /* Other threads may be patching this table too, or the loader
+                 * filling it in, each changing its protection. So write with a
+                 * call that fails instead of faulting, and leave the page
+                 * writable: restoring it could fault one of them. */
+                {
+                    const ULONG_PTR replacement = (ULONG_PTR)(uintptr_t)g_import_hooks[h].replacement;
+                    if (VirtualProtect(&thunk->u1.Function, sizeof(replacement), PAGE_READWRITE, &old_protection) &&
+                        WriteProcessMemory(GetCurrentProcess(), &thunk->u1.Function, &replacement,
+                                           sizeof(replacement), NULL)) {
+                        patched = true;
+                    }
                 }
                 break;
             }
@@ -395,9 +395,16 @@ static unsigned int install_get_proc_address_hooks(void)
     module.dwSize = sizeof(module);
     if (Module32FirstW(snapshot, &module)) {
         do {
-            if (patch_module_get_proc_address(module.hModule)) {
+            /* Another thread may have freed the module since the snapshot:
+             * hold a reference while reading it. */
+            HMODULE held;
+            if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)module.modBaseAddr, &held)) {
+                continue;
+            }
+            if (held == module.hModule && patch_module_get_proc_address(held)) {
                 patched_modules++;
             }
+            FreeLibrary(held);
         } while (Module32NextW(snapshot, &module));
     }
     CloseHandle(snapshot);
