@@ -82,4 +82,25 @@ if(BUILD_TESTING)
             --
             "$<TARGET_FILE:array_smoke>"
     )
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        # Leaves captures for pxvk-replay in capture-smoke-output.
+        add_executable(capture_smoke tests/capture_smoke.c)
+        target_include_directories(capture_smoke PRIVATE "${CUDA_DRIVER_INCLUDE_DIR}")
+        target_compile_features(capture_smoke PRIVATE c_std_11)
+        target_compile_definitions(capture_smoke PRIVATE _WIN32_WINNT=0x0601)
+        target_compile_options(capture_smoke PRIVATE -Wall -Wextra -Wno-cast-function-type)
+        target_link_options(capture_smoke PRIVATE -static-libgcc)
+        add_test(
+            NAME capture_smoke
+            COMMAND
+                pxvk-trace
+                --output "${CMAKE_CURRENT_BINARY_DIR}/capture-smoke-output"
+                --
+                "$<TARGET_FILE:capture_smoke>"
+        )
+        set_tests_properties(
+            capture_smoke
+            PROPERTIES ENVIRONMENT "PXVK_CAPTURE_KERNEL=*;PXVK_CAPTURE_RERUNS=3"
+        )
+    endif()
 endif()

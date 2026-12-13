@@ -477,6 +477,13 @@ static int capture_dtoh(void *destination, uint64_t source, size_t bytes)
     return fn != NULL ? (int)fn(destination, (CUdeviceptr)source, bytes) : -1;
 }
 
+static int capture_htod(uint64_t destination, const void *source, size_t bytes)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUdeviceptr, const void *, size_t);
+    function_type fn = (function_type)resolve_symbol("cuMemcpyHtoD_v2");
+    return fn != NULL ? (int)fn((CUdeviceptr)destination, source, bytes) : -1;
+}
+
 /* Runs exactly once: a failure is remembered (g_initialized stays false)
  * rather than retried on every call. */
 static bool g_initialized;
@@ -498,7 +505,7 @@ static BOOL CALLBACK initialize_once(PINIT_ONCE once, PVOID parameter, PVOID *co
         return TRUE;
     }
     g_initialized = true;
-    capture_initialize(g_output_directory, capture_sync, capture_dtoh);
+    capture_initialize(g_output_directory, capture_sync, capture_dtoh, capture_htod);
     patched_modules = install_get_proc_address_hooks();
     trace_log("trace_start pid=%lu pointer_bits=%u getproc_hooks=%u",
               (unsigned long)GetCurrentProcessId(),
@@ -1064,6 +1071,23 @@ static void timing_end(CUevent events[2], const char *name)
     LeaveCriticalSection(&g_lock);
 }
 
+/* A launch to repeat for PXVK_CAPTURE_RERUNS. */
+typedef struct kernel_launch {
+    CUresult(CUDAAPI *launch)(CUfunction, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int,
+                              unsigned int, unsigned int, CUstream, void **, void **);
+    CUfunction function;
+    unsigned int grid[3], block[3], shared_bytes;
+    CUstream stream;
+    void **parameters, **extra;
+} kernel_launch;
+
+static int repeat_launch(void *context)
+{
+    const kernel_launch *l = context;
+    return (int)l->launch(l->function, l->grid[0], l->grid[1], l->grid[2], l->block[0], l->block[1], l->block[2],
+                          l->shared_bytes, l->stream, l->parameters, l->extra);
+}
+
 PXVK_EXPORT CUresult CUDAAPI cuLaunchKernel(
     CUfunction function,
     unsigned int grid_x,
@@ -1135,7 +1159,11 @@ PXVK_EXPORT CUresult CUDAAPI cuLaunchKernel(
                                kernel_parameters,
                                extra);
         if (timed) timing_end(timing_events, function_name);
-        capture_launch_end(capture_token);
+        {
+            kernel_launch again = {real_function, function, {grid_x, grid_y, grid_z}, {block_x, block_y, block_z},
+                                   shared_memory_bytes, stream, kernel_parameters, extra};
+            capture_launch_end(capture_token, repeat_launch, &again);
+        }
         free(parameter_copy);
         InterlockedIncrement(&g_launch_calls);
         trace_log("cuLaunchKernel function=%p name=%s grid=%u,%u,%u block=%u,%u,%u "
@@ -2120,7 +2148,6 @@ DEFINE_FORWARDER_3(cuStreamWaitEvent, CUstream, stream, CUevent, event, unsigned
 DEFINE_FORWARDER_2(cuCtxGetStreamPriorityRange, int *, least, int *, greatest)
 DEFINE_FORWARDER_2(cuMemAllocHost_v2, void **, pointer, size_t, bytes)
 DEFINE_FORWARDER_2(cuMemGetInfo_v2, size_t *, free_bytes, size_t *, total_bytes)
-DEFINE_FORWARDER_1(cuTexObjectDestroy, CUtexObject, object)
 DEFINE_FORWARDER_1(cuSurfObjectDestroy, CUsurfObject, object)
 DEFINE_FORWARDER_3(cuFuncGetAttribute, int *, value, CUfunction_attribute, attribute, CUfunction, function)
 DEFINE_FORWARDER_3(cuMemsetD32_v2, CUdeviceptr, destination, unsigned int, value, size_t, count)
@@ -2212,12 +2239,27 @@ PXVK_EXPORT CUresult CUDAAPI cuTexObjectCreate(CUtexObject *object, const CUDA_R
         char source[256], text[512];
         LONG n;
         CUresult r = real_function(object, resource, texture, view);
+        if (r == CUDA_SUCCESS && resource->resType == CU_RESOURCE_TYPE_LINEAR)
+            capture_note_texobj(*object, resource->res.linear.devPtr, resource->res.linear.sizeInBytes,
+                                (int)resource->res.linear.format, (int)resource->res.linear.numChannels);
         describe_resource(resource, source, sizeof(source));
         snprintf(text, sizeof(text), "cuTexObjectCreate %s address=%d,%d,%d filter=%d flags=0x%x view=%d result=%d", source,
                  texture ? (int)texture->addressMode[0] : -1, texture ? (int)texture->addressMode[1] : -1,
                  texture ? (int)texture->addressMode[2] : -1, texture ? (int)texture->filterMode : -1,
                  texture ? texture->flags : 0, view ? (int)view->format : -1, (int)r);
         if (configuration_should_log(text, &g_texture_objects, &n)) trace_log("array n=%ld %s", (long)n, text);
+        return r;
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuTexObjectDestroy(CUtexObject object)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUtexObject);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuTexObjectDestroy");
+    {
+        CUresult r = real_function(object);
+        if (r == CUDA_SUCCESS) capture_note_texobj_destroy(object);
+        trace_log("cuTexObjectDestroy object=%llx result=%d", (unsigned long long)object, (int)r);
         return r;
     }
 }

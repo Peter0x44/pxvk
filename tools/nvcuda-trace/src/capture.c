@@ -4,10 +4,21 @@
  * PXVK_CAPTURE_KERNEL=<name substring>[|<substring>...] (the first
  * PXVK_CAPTURE_COUNT launches, default 4, of each matching kernel), each
  * selected cuLaunchKernel is bracketed by full snapshots of every live device
- * allocation and module global. A capture is three files:
+ * allocation and module global. PXVK_CAPTURE_KERNEL=* takes every kernel.
+ *
+ * With PXVK_CAPTURE_KEY=<F1..F24>, PXVK_CAPTURE_KERNEL captures nothing until
+ * that key is pressed, and each press starts the counts again: the next
+ * PXVK_CAPTURE_COUNT launches of each kernel after it are captured.
+ *
+ * PXVK_CAPTURE_RERUNS=n then repeats the launch n times from the same memory,
+ * and writes the pages that differ from .after as .after2, .after3, ... There
+ * the native result depends on thread timing. Memory is restored, but
+ * not CUDA arrays.
+ *
+ * A capture is three files:
  *
  *   capture_NNNNNN.txt     metadata (kernel, fatbin, launch shape, params,
- *                          module globals and texture bindings)
+ *                          module globals, texture bindings and objects)
  *   capture_NNNNNN.before  sparse memory image before the launch
  *   capture_NNNNNN.after   sparse memory image after the launch
  *
@@ -15,6 +26,7 @@
  * covering only 4 KiB pages that contain a nonzero byte. 64-bit processes
  * write {u64 address, u64 bytes, data} records instead, with 16-digit
  * addresses in the metadata, marked by a first line "pointer_bits 64".
+ * .after2 and later hold the 4 KiB pages that differ from .after, zero or not.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -60,11 +72,16 @@ static struct {
     unsigned int taken;
 } g_kernel_taken[CAPTURE_MAX_KERNELS];
 static unsigned int g_kernel_count;
+static int g_key;        /* PXVK_CAPTURE_KEY: virtual-key code, 0 if unset */
+static bool g_key_down;
+static bool g_armed;     /* the key has been pressed */
+static unsigned int g_reruns; /* PXVK_CAPTURE_RERUNS */
 
 /* Whether name contains one of the '|'-separated substrings of the filter. */
 static bool kernel_matches(const char *name)
 {
     const char *cursor = g_kernel_filter;
+    if (strcmp(cursor, "*") == 0) return true;
     while (*cursor != '\0') {
         const char *end = strchr(cursor, '|');
         const size_t length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
@@ -94,10 +111,19 @@ static bool take_kernel_launch(const char *name)
     return true;
 }
 
-static record *g_modules, *g_functions, *g_allocations, *g_globals, *g_texrefs;
+static record *g_modules, *g_functions, *g_allocations, *g_globals, *g_texrefs, *g_texobjs;
 static wchar_t g_directory[1024];
 static capture_sync_fn g_sync;
 static capture_dtoh_fn g_dtoh;
+static capture_htod_fn g_htod;
+
+/* The memory before a launch, to repeat it from. */
+typedef struct image {
+    struct image *next;
+    uint64_t base, size;
+    unsigned char data[];
+} image;
+static image *g_before, *g_after;
 
 static record *find(record *list, uint64_t key)
 {
@@ -130,7 +156,7 @@ static void remove_key(record **list, uint64_t key)
     }
 }
 
-void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_dtoh_fn dtoh)
+void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_dtoh_fn dtoh, capture_htod_fn htod)
 {
     static char spec[CAPTURE_SPEC_BYTES];
     DWORD length;
@@ -138,6 +164,18 @@ void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_
     wcsncpy(g_directory, directory, 1023);
     g_sync = sync;
     g_dtoh = dtoh;
+    g_htod = htod;
+    length = GetEnvironmentVariableA("PXVK_CAPTURE_RERUNS", spec, sizeof(spec));
+    if (length != 0 && length < sizeof(spec)) g_reruns = (unsigned int)strtoul(spec, NULL, 10);
+    if (g_reruns > 7) g_reruns = 7; /* .after2 to .after8 */
+    length = GetEnvironmentVariableA("PXVK_CAPTURE_KEY", spec, sizeof(spec));
+    if (length != 0 && length < sizeof(spec)) {
+        const unsigned long number = (spec[0] == 'F' || spec[0] == 'f') ? strtoul(spec + 1, NULL, 10) : 0;
+        if (number >= 1 && number <= 24)
+            g_key = VK_F1 + (int)number - 1;
+        else
+            fprintf(stderr, "pxvk-trace: PXVK_CAPTURE_KEY must be F1 to F24\n");
+    }
     length = GetEnvironmentVariableA("PXVK_CAPTURE_FRAMES", spec, sizeof(spec));
     if (length >= sizeof(spec)) {
         fprintf(stderr, "pxvk-trace: PXVK_CAPTURE_FRAMES longer than %u characters is ignored\n",
@@ -257,6 +295,7 @@ void capture_forget_all(void)
     EnterCriticalSection(&g_capture_lock);
     remove_owned(&g_globals, 0, true);
     remove_owned(&g_texrefs, 0, true);
+    remove_owned(&g_texobjs, 0, true);
     remove_owned(&g_functions, 0, true);
     remove_owned(&g_modules, 0, true);
     remove_owned(&g_allocations, 0, true);
@@ -310,6 +349,27 @@ void capture_note_texref_format(void *texref, int format, int components)
         r->format = format;
         r->components = components;
     }
+    LeaveCriticalSection(&g_capture_lock);
+}
+
+void capture_note_texobj(uint64_t object, uint64_t base, uint64_t bytes, int format, int components)
+{
+    record *r;
+    EnterCriticalSection(&g_capture_lock);
+    r = upsert(&g_texobjs, object);
+    if (r != NULL) {
+        r->base = base;
+        r->size = bytes;
+        r->format = format;
+        r->components = components;
+    }
+    LeaveCriticalSection(&g_capture_lock);
+}
+
+void capture_note_texobj_destroy(uint64_t object)
+{
+    EnterCriticalSection(&g_capture_lock);
+    remove_key(&g_texobjs, object);
     LeaveCriticalSection(&g_capture_lock);
 }
 
@@ -368,6 +428,74 @@ static void snapshot(unsigned int ordinal, const wchar_t *suffix)
     fclose(file);
 }
 
+static void free_images(image **list)
+{
+    while (*list != NULL) {
+        image *dead = *list;
+        *list = dead->next;
+        free(dead);
+    }
+}
+
+static void keep_records(record *list, image **kept)
+{
+    for (record *r = list; r != NULL; r = r->next) {
+        image *i = malloc(sizeof(*i) + (size_t)r->size);
+        if (i == NULL) continue;
+        i->base = r->base;
+        i->size = r->size;
+        if (g_dtoh(i->data, r->base, (size_t)r->size) != 0) {
+            free(i);
+            continue;
+        }
+        i->next = *kept;
+        *kept = i;
+    }
+}
+
+static void keep_memory(image **kept)
+{
+    keep_records(g_allocations, kept);
+    keep_records(g_globals, kept);
+}
+
+/* The pages that differ from the kept image. */
+static void snapshot_changes(unsigned int ordinal, const wchar_t *suffix, const image *list)
+{
+    FILE *file = open_file(ordinal, suffix);
+    if (file == NULL) return;
+    for (const image *i = list; i != NULL; i = i->next) {
+        unsigned char *now = malloc((size_t)i->size);
+        if (now != NULL && g_dtoh(now, i->base, (size_t)i->size) == 0) {
+            for (uint64_t page = 0; page < i->size; page += CAPTURE_PAGE) {
+                const uint64_t length = i->size - page < CAPTURE_PAGE ? i->size - page : CAPTURE_PAGE;
+                const uintptr_t header[2] = {(uintptr_t)(i->base + page), (uintptr_t)length};
+                if (memcmp(now + page, i->data + page, (size_t)length) == 0) continue;
+                fwrite(header, sizeof(header), 1, file);
+                fwrite(now + page, 1, (size_t)length, file);
+            }
+        }
+        free(now);
+    }
+    fclose(file);
+}
+
+/* Whether the capture key has been pressed, starting the counts again at each
+ * press. GetAsyncKeyState's low bit also catches a press between launches. */
+static bool key_armed(void)
+{
+    const SHORT state = GetAsyncKeyState(g_key);
+    const bool down = (state & 0x8000) != 0;
+    if ((down && !g_key_down) || (!down && (state & 1) != 0)) {
+        g_armed = true;
+        g_kernel_count = 0;
+        memset(g_kernel_taken, 0, sizeof(g_kernel_taken));
+        MessageBeep(MB_OK);
+    }
+    g_key_down = down;
+    return g_armed;
+}
+
 static bool selected(unsigned int ordinal)
 {
     if (g_frame_count != 0) {
@@ -392,6 +520,10 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
          * PXVK_CAPTURE_LAUNCHES ranges when those are also given. */
         if (g_range_count != 0 && !selected(ordinal)) return 0;
         EnterCriticalSection(&g_capture_lock);
+        if (g_key != 0 && !key_armed()) {
+            LeaveCriticalSection(&g_capture_lock);
+            return 0;
+        }
         fn = find(g_functions, (uintptr_t)function);
         if (fn == NULL || !kernel_matches(fn->name) || !take_kernel_launch(fn->name)) {
             LeaveCriticalSection(&g_capture_lock);
@@ -423,18 +555,35 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
             if (fn != NULL && t->owner == fn->owner)
                 fprintf(meta, "texref %s " CAPTURE_ADDRESS " %llu %d %d\n", t->name, (unsigned long long)t->base,
                         (unsigned long long)t->size, t->format, t->components);
+        for (record *t = g_texobjs; t != NULL; t = t->next)
+            fprintf(meta, "texobj %016llx " CAPTURE_ADDRESS " %llu %d %d\n", (unsigned long long)t->key,
+                    (unsigned long long)t->base, (unsigned long long)t->size, t->format, t->components);
         for (record *a = g_allocations; a != NULL; a = a->next)
             fprintf(meta, "allocation " CAPTURE_ADDRESS " %llu\n", (unsigned long long)a->base, (unsigned long long)a->size);
         fclose(meta);
     }
     snapshot(ordinal, L"before");
+    if (g_reruns != 0) keep_memory(&g_before);
     return ordinal;
 }
 
-void capture_launch_end(unsigned int token)
+void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, void *context)
 {
     if (token == 0) return;
     g_sync();
     snapshot(token, L"after");
+    if (g_reruns != 0) keep_memory(&g_after);
+    for (unsigned int i = 0; i < g_reruns; ++i) {
+        wchar_t suffix[16];
+        bool restored = true;
+        for (image *b = g_before; b != NULL; b = b->next)
+            if (g_htod(b->base, b->data, (size_t)b->size) != 0) restored = false;
+        if (relaunch(context) != 0 || !restored) break;
+        g_sync();
+        swprintf(suffix, 16, L"after%u", i + 2);
+        snapshot_changes(token, suffix, g_after);
+    }
+    free_images(&g_before);
+    free_images(&g_after);
     LeaveCriticalSection(&g_capture_lock);
 }

@@ -99,9 +99,19 @@ python tools\bench.py sweep captures --mode capture
 build\x86\pxvk-replay.exe --device nvidia test-output\bench\captures\trace\SampleCloth.exe_<pid>
 ```
 
+`PXVK_CAPTURE_KERNEL=*` matches every kernel. Two more settings help in games:
+
+- `PXVK_CAPTURE_KEY` (`F1` to `F24`): with `PXVK_CAPTURE_KERNEL`, capture
+  nothing until this key is pressed, then `PXVK_CAPTURE_COUNT` launches of each
+  kernel; every press captures that many again.
+- `PXVK_CAPTURE_RERUNS=N` (up to 7): after each captured launch, restore the
+  memory and repeat it N times natively, saving the pages that differ. Where
+  native disagrees with itself, the result depends on thread timing.
+  Memory is restored, CUDA arrays are not.
+
 The second build traces 64-bit programs; `pxvk-trace.exe` refuses a program
 of the other bitness. Its captures start with `pointer_bits 64` and use
-64-bit addresses and record headers; `pxvk-replay` does not read them yet,
+64-bit addresses and record headers, and list the texture objects; `pxvk-replay` does not read them yet,
 and no capture includes the contents of CUDA arrays. `ctest` in either
 build folder runs the tracer's own tests on the native driver. On RTX 50
 cards the 32-bit ones fail with `cuInit failed: 100` unless the test program
