@@ -41,6 +41,16 @@ constexpr std::uint32_t kBindingLaunch = 3;
 constexpr std::uint32_t kBindingScratch = 4;
 constexpr std::uint32_t kTextureEntryBytes = 16;
 
+// A texture object (cuTexObjectCreate) on linear memory is a 64-bit value
+// holding everything a kernel needs to fetch from it:
+//   bits 0-31   CUDA address of element 0
+//   bits 32-61  element count
+//   bits 62-63  32-bit components per element, minus one
+constexpr std::uint64_t texture_object(std::uint32_t address, std::uint32_t count, std::uint32_t components)
+{
+    return address | (static_cast<std::uint64_t>((count & 0x3fffffffu) | ((components - 1u) << 30)) << 32);
+}
+
 struct CompileOptions {
     // Device supports VK_KHR_shader_float_controls denormFlushToZero for
     // fp32; kernels whose float arithmetic is entirely .ftz then use the

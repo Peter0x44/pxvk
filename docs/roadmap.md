@@ -180,7 +180,7 @@ and AMD, and 97 native captures of its APEX kernels replay EXACT or ok apart
 from the racy multigrid solver (`compatibility.md`); they are part of the
 regression check (`testing.md`). It needs neither graphics interop nor
 GRB: the game leaves APEX destruction's GRB disabled, so the GRB runtime's
-missing instructions (texture objects, `bfind`, `.f64`) have no target
+missing instructions (`bfind`, `.f64`) have no target
 (`compatibility.md`). Stage 3 is closed (December 2026); what it left
 out, for a game that turns out to need it: GRB (a possible test bed is
 UDK from February 2011 on, which ships APEX 1.1 with `GRB_1_x86.dll` and

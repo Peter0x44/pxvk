@@ -774,9 +774,10 @@ private:
         }
         const std::string name = expect_kind(Token::Kind::ident).text;
         if (accept(",")) {
-            // texture fetch: [texref, {coordinates}]
+            // texture fetch: [texref, {coordinates}], or a register holding
+            // a texture object instead of the texref
             Operand ref;
-            ref.kind = Operand::Kind::symbol;
+            ref.kind = name[0] == '%' ? Operand::Kind::reg : Operand::Kind::symbol;
             ref.name = name;
             o.elems.push_back(ref);
             o.elems.push_back(operand());

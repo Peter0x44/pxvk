@@ -1423,13 +1423,30 @@ private:
         const Operand &src = in.operands[1];
         if (src.elems.size() != 2 || src.elems[1].kind != Operand::Kind::vector || src.elems[1].elems.size() != 1)
             throw Error("unsupported texture operand", in.line);
-        const auto found = texture_index_.find(src.elems[0].name);
-        if (found == texture_index_.end()) throw Error("unknown texture " + src.elems[0].name, in.line);
-        const std::uint32_t entry = info_.texture_table_offset + found->second * kTextureEntryBytes;
+        const Operand &ref = src.elems[0];
         const std::uint32_t u32 = b_.t_u32();
-        const std::uint32_t base = launch_word(entry);
-        const std::uint32_t count = launch_word(entry + 4);
-        const std::uint32_t comps = launch_word(entry + 8);
+        std::uint32_t base, count, comps;
+        if (ref.kind == Operand::Kind::symbol) {
+            const auto found = texture_index_.find(ref.name);
+            if (found == texture_index_.end()) throw Error("unknown texture " + ref.name, in.line);
+            const std::uint32_t entry = info_.texture_table_offset + found->second * kTextureEntryBytes;
+            base = launch_word(entry);
+            count = launch_word(entry + 4);
+            comps = launch_word(entry + 8);
+        } else {
+            // A texture object: see texture_object() in compiler.h.
+            std::uint32_t high;
+            if (ref.kind == Operand::Kind::vector) { // split by narrow_int64
+                base = operand(ref.elems[0], Type{'u', 32}, in.line);
+                high = operand(ref.elems[1], Type{'u', 32}, in.line);
+            } else {
+                const std::uint32_t handle = operand(ref, Type{'u', 64}, in.line);
+                base = b_.value(SpvOpUConvert, u32, {handle});
+                high = b_.value(SpvOpUConvert, u32, {b_.value(SpvOpShiftRightLogical, b_.t_u64(), {handle, b_.u32(32)})});
+            }
+            count = b_.value(SpvOpBitwiseAnd, u32, {high, b_.u32(0x3fffffffu)});
+            comps = b_.value(SpvOpIAdd, u32, {b_.value(SpvOpShiftRightLogical, u32, {high, b_.u32(30)}), b_.u32(1)});
+        }
         const std::uint32_t coord = operand(src.elems[1].elems[0], Type{'s', 32}, in.line);
         // tex1Dfetch returns zero outside [0, count): an unsigned compare
         // rejects negative coordinates as well.
@@ -1690,11 +1707,15 @@ private:
     // vote.ballot.b32 d, {!}p: bit i of d is p of lane i of the warp, for
     // the lanes executing the instruction (APEX IOFX). As for shfl, a warp is
     // a subgroup or half of a 64-lane one, so the warp's word of the
-    // subgroup ballot is the invocation id / 32.
+    // subgroup ballot is the invocation id / 32. vote.all.pred (CUB's radix
+    // sort) is true if no executing lane's p is false, vote.any.pred if some
+    // lane's is true.
     void lower_vote(const Instruction &in)
     {
         const int line = in.line;
-        if (!in.has("ballot") || !in.has("b32") || in.has("sync") || in.operands.size() != 2)
+        const bool all = in.has("all"), any = in.has("any");
+        const bool known = (in.has("ballot") && in.has("b32")) || ((all || any) && in.has("pred"));
+        if (!known || in.has("sync") || in.operands.size() != 2)
             throw Error("unsupported " + in.text(), line);
         if (options_.emulate_warps) throw Error("vote needs subgroups of 32 lanes", line);
         if (!options_.subgroup_ballot) throw Error("vote needs subgroup ballots", line);
@@ -1702,12 +1723,18 @@ private:
         b_.capability(SpvCapabilityGroupNonUniform);
         b_.capability(SpvCapabilityGroupNonUniformBallot);
         const std::uint32_t u32 = b_.t_u32();
-        const std::uint32_t predicate = operand(in.operands[1], Type{'p', 1}, line);
+        std::uint32_t predicate = operand(in.operands[1], Type{'p', 1}, line);
+        if (all) predicate = b_.value(SpvOpLogicalNot, b_.t_bool(), {predicate});
         const std::uint32_t ballot =
             b_.value(SpvOpGroupNonUniformBallot, b_.t_vec(u32, 4), {b_.u32(SpvScopeSubgroup), predicate});
         const std::uint32_t invocation = b_.value(SpvOpLoad, u32, {builtin_scalar(SpvBuiltInSubgroupLocalInvocationId)});
         const std::uint32_t word = b_.value(SpvOpShiftRightLogical, u32, {invocation, b_.u32(5)});
-        write(in.operands[0], b_.value(SpvOpVectorExtractDynamic, u32, {ballot, word}), Type{'b', 32}, line);
+        const std::uint32_t lanes = b_.value(SpvOpVectorExtractDynamic, u32, {ballot, word});
+        if (all || any) {
+            const std::uint32_t r = b_.value(all ? SpvOpIEqual : SpvOpINotEqual, b_.t_bool(), {lanes, b_.u32(0)});
+            return write(in.operands[0], r, Type{'p', 1}, line);
+        }
+        write(in.operands[0], lanes, Type{'b', 32}, line);
     }
 
     // ---- instruction dispatch -------------------------------------------------
@@ -2570,8 +2597,14 @@ namespace {
 // whose only uses are setp.f64 against a 0d constant. Widening is exact and
 // monotonic, so each comparison has an exact f32 equivalent and no f64
 // arithmetic is needed; only constants of normal float magnitude are handled
-// (f32_comparison). Kernels that use .f64 registers any other way are left
-// alone (and fail to compile).
+// (f32_comparison).
+//
+// FleX's SolveVelocities takes max(x, 0.0) the same way: widened, max.f64 with
+// a constant, rounded back to f32. min and max return one of their operands,
+// so with constants that are exactly floats this is the f32 operation.
+//
+// Kernels that use .f64 registers any other way are left alone (and fail to
+// compile).
 
 bool is_f64_register_type(const Type &t) { return t.kind == 'f' && t.bits == 64; }
 
@@ -2628,9 +2661,9 @@ std::string mirrored(const std::string &cmp)
     return found == m.end() ? cmp : found->second;
 }
 
-// The function with its f64 comparisons rewritten as f32 ones, or nothing if
-// it has no .f64 registers or uses them some other way.
-std::optional<Function> demote_f64_comparisons(const Function &f)
+// The function with its f64 comparisons, minima and maxima rewritten as f32
+// ones, or nothing if it has no .f64 registers or uses them some other way.
+std::optional<Function> demote_f64(const Function &f)
 {
     std::set<std::string> wide;
     for (const RegDecl &decl : f.regs) {
@@ -2649,6 +2682,26 @@ std::optional<Function> demote_f64_comparisons(const Function &f)
             if (mentions(e)) return true;
         return false;
     };
+    // min/max of widened floats: the conversions' .ftz must agree, and then
+    // min/max.ftz does the flushing of both. That needs every value converted
+    // back to come from a min or max.
+    bool flushes = false, keeps_denormals = false, compares = false, rounds_back = false;
+    std::set<std::string> not_min_max; // registers written by anything else
+    for (const Statement &s : f.body) {
+        if (s.is_label || s.inst.operands.empty()) continue;
+        const Instruction &in = s.inst;
+        if (in.op == "cvt" && in.has("f64")) (in.has("ftz") ? flushes : keeps_denormals) = true;
+        if (in.op == "setp" && in.has("f64")) compares = true;
+        if (in.op != "min" && in.op != "max" && is_wide(in.operands[0])) not_min_max.insert(in.operands[0].name);
+    }
+    for (const Statement &s : f.body)
+        if (!s.is_label && s.inst.op == "cvt" && s.inst.operands.size() == 2 && is_wide(s.inst.operands[1])) {
+            rounds_back = true;
+            if (not_min_max.count(s.inst.operands[1].name)) return std::nullopt;
+        }
+    if (rounds_back && flushes && keeps_denormals) return std::nullopt;
+    if (flushes && (compares || !rounds_back)) return std::nullopt;
+
     Function out = f;
     for (Statement &s : out.body) {
         if (s.is_label) continue;
@@ -2657,10 +2710,45 @@ std::optional<Function> demote_f64_comparisons(const Function &f)
         for (const Operand &o : in.operands) touches |= mentions(o);
         const bool f64_type = std::find(in.mods.begin(), in.mods.end(), "f64") != in.mods.end();
         if (!touches && !f64_type) continue;
-        if (in.op == "cvt" && in.mods == std::vector<std::string>{"f64", "f32"} && in.operands.size() == 2 &&
-            is_wide(in.operands[0]) && in.operands[1].kind == Operand::Kind::reg && !wide.count(in.operands[1].name)) {
+        auto mods_are = [&](std::initializer_list<const char *> mods) {
+            std::vector<std::string> present;
+            for (const std::string &m : in.mods)
+                if (m != "ftz") present.push_back(m);
+            return present == std::vector<std::string>(mods.begin(), mods.end());
+        };
+        if (in.op == "cvt" && mods_are({"f64", "f32"}) && in.operands.size() == 2 && is_wide(in.operands[0]) && in.operands[1].kind == Operand::Kind::reg && !wide.count(in.operands[1].name)) {
             in.op = "mov";
             in.mods = {"f32"};
+            continue;
+        }
+        if (rounds_back && in.op == "cvt" && mods_are({"rn", "f32", "f64"}) && in.operands.size() == 2 &&
+            is_wide(in.operands[1]) && !mentions(in.operands[0])) {
+            in.op = "mov";
+            in.mods = {"f32"};
+            continue;
+        }
+        // A constant that is exactly a float, zero or of normal magnitude.
+        auto float_constant = [](Operand &o) {
+            if (o.kind != Operand::Kind::fimm || o.fwidth != 64) return false;
+            double c;
+            std::memcpy(&c, &o.fbits, 8);
+            const double magnitude = std::fabs(c);
+            if (c != 0 && !(magnitude >= std::numeric_limits<float>::min() && magnitude <= std::numeric_limits<float>::max()))
+                return false;
+            if (static_cast<double>(static_cast<float>(c)) != c) return false;
+            o = f32_immediate(float_bits(static_cast<float>(c)));
+            return true;
+        };
+        if (rounds_back && in.op == "mov" && mods_are({"f64"}) && in.operands.size() == 2 && is_wide(in.operands[0]) &&
+            (is_wide(in.operands[1]) || float_constant(in.operands[1]))) {
+            in.mods = {"f32"};
+            continue;
+        }
+        if (rounds_back && (in.op == "min" || in.op == "max") && in.mods == std::vector<std::string>{"f64"} &&
+            in.operands.size() == 3 && is_wide(in.operands[0]) &&
+            (is_wide(in.operands[1]) || float_constant(in.operands[1])) &&
+            (is_wide(in.operands[2]) || float_constant(in.operands[2]))) {
+            in.mods = flushes ? std::vector<std::string>{"ftz", "f32"} : std::vector<std::string>{"f32"};
             continue;
         }
         if (in.op != "setp" || in.mods.empty() || in.mods.back() != "f64" || !in.pred_dest.empty() ||
@@ -2706,7 +2794,7 @@ CompiledKernel compile_kernel(const Module &module, const std::string &entry,
     const Function *function = module.find(entry);
     if (function == nullptr || !function->is_entry || !function->has_body)
         throw Error("no kernel entry named " + entry, 1);
-    std::optional<Function> rewritten = demote_f64_comparisons(*function);
+    std::optional<Function> rewritten = demote_f64(*function);
     // 32-bit modules rarely use 64-bit integers; where the device has them,
     // they are used as they are.
     if (module.address_size == 64 || !options.int64)

@@ -154,26 +154,31 @@ A self-contained library (no Windows, CUDA or Vulkan dependencies).
     cover it: such kernels fail to compile on those devices.
   - `vote.ballot.b32` (APEX 1.3 IOFX) is `OpGroupNonUniformBallot`; the
     warp's word of the 128-bit ballot is the subgroup invocation id / 32,
-    as for `shfl`. Lanes not executing it contribute 0. Not under warp
-    emulation either.
+    as for `shfl`. Lanes not executing it contribute 0. `vote.all.pred`
+    and `vote.any.pred` (CUB's radix sort in FleX) test that word. Not
+    under warp emulation either.
   - `cvt.sat.f32.f32` clamps on the bits (negative values and -0 give +0,
     NaN gives +0), so no driver flushes a denormal on the way.
-  - `.f64` registers fail to compile, except for one pattern APEX 1.3
-    writes (`x < 1e-7` without an `f`): a float widened by `cvt.f64.f32`
+  - `.f64` registers fail to compile, except for two patterns. APEX 1.3
+    writes `x < 1e-7` without an `f`: a float widened by `cvt.f64.f32`
     and only compared, with `setp.f64`, against a double constant of
     normal float magnitude. A pass before compilation
-    (`demote_f64_comparisons`) rewrites such a kernel to f32: widening is
+    (`demote_f64`) rewrites such a kernel to f32: widening is
     exact, so `x < c` and `x <= c` become `x < hi` (the smallest float
     above c), `x > c` and `x >= c` become `x > lo`, `ne`/`equ` become NaN
     tests, and float constants stay. Zero or denormal constants and two
     widened registers are not rewritten: NVIDIA's Vulkan driver flushes
     denormal comparison operands, which only gives the native result
-    against a normal constant.
+    against a normal constant. FleX widens a float, takes its `max.f64`
+    with a constant and rounds back, which is the f32 `max`.
   - 64-bit modules (`.address_size 64`) use 32-bit device pointers too. A
     pass before compilation (`narrow_int64`, `src/ptx/narrow.cpp`) turns
     64-bit integers whose upper half cannot matter into 32-bit ones, and the
     rest into register pairs on devices without `shaderInt64`
     ([`64-bit.md`](64-bit.md)).
+  - A texture object on linear memory is a 64-bit value holding the address,
+    element count and components, so fetches through one read no table. The
+    runtime does not create them yet.
   - `.surfref` declarations parse (APEX's IOFX declares four and never uses
     them); surface instructions are unsupported.
 
