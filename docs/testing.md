@@ -118,13 +118,19 @@ build\x86\pxvk-replay.exe --device nvidia test-output\bench\captures\trace\Sampl
 - `PXVK_CAPTURE_RERUNS=N` (up to 7): after each captured launch, restore the
   memory and repeat it N times natively, saving the pages that differ. Where
   native disagrees with itself, the result depends on thread timing.
-  Memory is restored, CUDA arrays are not.
+  `pxvk-replay` counts those words as `native_varies`, and accepts pxvk's value
+  there as `varying` if it equals one of native's or is no further from them
+  than they are from each other. Memory is restored, CUDA arrays are not.
 
 The second build traces 64-bit programs; `pxvk-trace.exe` refuses a program
 of the other bitness. Its captures start with `pointer_bits 64` and use
-64-bit addresses and record headers, and list the texture objects; `pxvk-replay` does not read them yet,
-and no capture includes the contents of CUDA arrays. `ctest` in either
-build folder runs the tracer's own tests on the native driver. On RTX 50
+64-bit addresses and record headers, and list the texture objects. Either
+build of `pxvk-replay` reads them, as long as all allocations lie in one 4 GiB
+window. No capture includes the contents of CUDA arrays. `ctest` in either
+build folder runs the tracer's own tests on the native driver. In the 64-bit
+one, `capture_smoke` leaves captures in `capture-smoke-output` to replay:
+texture objects, order-dependent atomics, and threads that return before a
+barrier. On RTX 50
 cards the 32-bit ones fail with `cuInit failed: 100` unless the test program
 is copied to `borderlands2.exe` first, as for opcheck.
 
@@ -331,13 +337,15 @@ cloth scenes) and `test-output/bench/fluid-capture/trace/SampleParticleFluid.exe
 Kernels listed in `check.py`'s `RACY_KERNELS` (APEX 1.3's
 `TurbulenceFS_Multigrid8x8x8Solve`, whose result depends on thread timing)
 are reported but not graded. On the RTX 5070 laptop the check runs with
-Batman: Arkham City's cloth and fluid captures, Borderlands 2's and the 97
-Arkham Origins APEX captures (`compatibility.md`):
+Batman: Arkham City's cloth and fluid captures, Borderlands 2's, the 97
+Arkham Origins APEX captures (`compatibility.md`) and the Arkham Knight paper
+debris ones (`64-bit.md`):
 
 ```powershell
 python tools\check.py --ptx tmp\extracted-ptx --device nvidia intel `
     --captures test-output\bac-capture-cloth\BatmanAC.exe_18288 test-output\bac-capture-fluid\BatmanAC.exe_19300 `
-               test-output\bl2-capture\Borderlands2.exe_4796 test-output\bao-capture-apex2\BatmanOrigins.exe_3772
+               test-output\bl2-capture\Borderlands2.exe_4796 test-output\bao-capture-apex2\BatmanOrigins.exe_3772 `
+               test-output\bak-capture-debris\BatmanAK.exe_8964
 ```
 
 | Captures | RTX 5070 | Intel iGPU |
@@ -346,6 +354,7 @@ python tools\check.py --ptx tmp\extracted-ptx --device nvidia intel `
 | Arkham City fluid (60 launches) | 60 EXACT | 32 EXACT, 28 ok |
 | Borderlands 2 (4 launches) | 4 EXACT | 4 tolerated BAD |
 | Arkham Origins APEX (97 launches) | 90 EXACT, 5 ok, 2 racy | 89 EXACT, 6 ok, 2 racy |
+| Arkham Knight paper debris (132 launches) | 114 EXACT, 18 ok | 90 EXACT, 42 ok |
 
 Expected results on the reference laptop, and on the Radeon 8060S laptop
 (drivers 26.9.1 and 26.10.1, no NVIDIA driver):

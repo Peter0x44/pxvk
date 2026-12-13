@@ -12,6 +12,18 @@
 //             counts those that look like integers (zero exponent field),
 //             which approximation differences cannot explain
 // --mismatches prints every differing word with its grade.
+//
+// 64-bit captures: pxvk's addresses are the low 32 bits of native ones, so
+// all allocations must share one 4 GiB window. Module globals are moved behind
+// them (kernels reach globals only through the symbol table).
+// Native texture object handles where the kernel loads a 64-bit value from a
+// parameter or module global are replaced by pxvk's (texture_object() in compiler.h).
+//
+// Captures with native reruns (PXVK_CAPTURE_RERUNS: .after2, .after3, ...,
+// the pages that differ from .after)
+// also report native_varies: the words on which native disagrees with itself.
+// Such a word is "varying" instead of wrong when pxvk is no further from a
+// native result than native's results are from each other.
 #include "compiler.h"
 #include "device.h"
 #include "fatbin.h"
@@ -26,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -50,18 +63,99 @@ struct Capture {
     };
     std::map<std::string, Tex> textures;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> allocations;
+
+    // 64-bit captures: the allocations' common upper half, the globals moved
+    // next to them, and pxvk's value for each native texture object.
+    bool wide = false;
+    std::uint32_t upper = 0;
+    struct Moved {
+        std::uint64_t base, size;
+        std::uint32_t to;
+    };
+    std::vector<Moved> moved;
+    std::map<std::uint64_t, std::uint64_t> texture_objects;
+
+    std::uint32_t address(std::uint64_t native) const
+    {
+        for (const Moved &m : moved)
+            if (native >= m.base && native - m.base < m.size) return m.to + static_cast<std::uint32_t>(native - m.base);
+        if (native >> 32 != upper) throw std::runtime_error("captured memory spans more than one 4 GiB window");
+        return static_cast<std::uint32_t>(native);
+    }
+
+    // Where the kernel reads 64-bit values from parameters and module globals:
+    // native handles are small integers (1, 2, ...), so a texture object can
+    // only be told from other data by how it is read.
+    std::vector<std::uint32_t> wide_params;  // offsets
+    std::vector<std::uint32_t> wide_globals; // addresses
+
+    void replace_texture_object(std::vector<std::uint8_t> &data, std::uint64_t offset) const
+    {
+        std::uint64_t value;
+        if (offset + 8 > data.size()) return;
+        std::memcpy(&value, data.data() + offset, 8);
+        const auto found = texture_objects.find(value);
+        if (found != texture_objects.end()) std::memcpy(data.data() + offset, &found->second, 8);
+    }
+
+    // Finds wide_params and wide_globals, and replaces the handles in params.
+    void find_texture_objects(const pxvk::ptx::Function &f)
+    {
+        if (texture_objects.empty()) return;
+        std::map<std::string, std::uint32_t> param_offsets;
+        std::uint32_t offset = 0;
+        for (const auto &p : f.params) {
+            const std::uint32_t align = p.align ? p.align : std::max(p.type.bits / 8, 1);
+            offset = (offset + align - 1) / align * align;
+            param_offsets[p.name] = offset;
+            offset += p.size_bytes();
+        }
+        for (const auto &statement : f.body) {
+            const auto &inst = statement.inst;
+            if (statement.is_label || inst.op != "ld" || inst.mods.empty() || inst.operands.size() != 2) continue;
+            const std::string &type = inst.mods.back();
+            const auto &from = inst.operands[1];
+            if ((type != "u64" && type != "b64" && type != "s64") || from.base != pxvk::ptx::Operand::Base::symbol) continue;
+            const unsigned count = inst.has("v4") ? 4 : inst.has("v2") ? 2 : 1;
+            for (unsigned n = 0; n < count; ++n) {
+                const auto at = static_cast<std::uint32_t>(from.imm) + 8 * n;
+                if (const auto param = param_offsets.find(from.name); inst.has("param") && param != param_offsets.end())
+                    wide_params.push_back(param->second + at);
+                else if (const auto global = globals.find(from.name); global != globals.end())
+                    wide_globals.push_back(global->second.first + at);
+            }
+        }
+        std::sort(wide_params.begin(), wide_params.end());
+        wide_params.erase(std::unique(wide_params.begin(), wide_params.end()), wide_params.end());
+        std::sort(wide_globals.begin(), wide_globals.end());
+        wide_globals.erase(std::unique(wide_globals.begin(), wide_globals.end()), wide_globals.end());
+        for (const std::uint32_t at : wide_params) replace_texture_object(params, at);
+    }
 };
 
-std::vector<Region> read_sparse(const fs::path &path)
+std::vector<Region> read_sparse(const fs::path &path, const Capture &c)
 {
     std::vector<Region> out;
     std::ifstream in(path, std::ios::binary);
-    std::uint32_t header[2];
-    while (in.read(reinterpret_cast<char *>(header), 8)) {
+    if (!in) throw std::runtime_error("cannot read " + path.filename().string());
+    for (;;) {
+        std::uint64_t header[2];
+        if (c.wide) {
+            if (!in.read(reinterpret_cast<char *>(header), 16)) break;
+        } else {
+            std::uint32_t narrow[2];
+            if (!in.read(reinterpret_cast<char *>(narrow), 8)) break;
+            header[0] = narrow[0];
+            header[1] = narrow[1];
+        }
+        if (header[1] > UINT32_MAX) throw std::runtime_error("corrupt memory image");
         Region r;
-        r.address = header[0];
-        r.bytes.resize(header[1]);
-        in.read(reinterpret_cast<char *>(r.bytes.data()), header[1]);
+        r.address = c.address(header[0]);
+        r.bytes.resize(static_cast<std::size_t>(header[1]));
+        if (!in.read(reinterpret_cast<char *>(r.bytes.data()), static_cast<std::streamsize>(header[1])))
+            throw std::runtime_error("truncated memory image");
+        for (const std::uint32_t at : c.wide_globals)
+            if (at >= r.address) c.replace_texture_object(r.bytes, at - r.address);
         out.push_back(std::move(r));
     }
     return out;
@@ -72,11 +166,26 @@ Capture read_meta(const fs::path &path)
     Capture c;
     std::ifstream in(path);
     std::string line;
+    struct Range {
+        std::uint64_t base, size;
+    };
+    std::vector<Range> allocations;
+    std::map<std::string, Range> globals;
+    struct Object {
+        std::uint64_t handle, base, bytes;
+        int components;
+    };
+    std::vector<Object> objects;
+    const auto hex64 = [](const std::string &text) { return std::stoull(text, nullptr, 16); };
     while (std::getline(in, line)) {
         std::istringstream s(line);
         std::string key;
         s >> key;
-        if (key == "kernel") s >> c.kernel;
+        if (key == "pointer_bits") {
+            int bits = 0;
+            s >> bits;
+            c.wide = bits == 64;
+        } else if (key == "kernel") s >> c.kernel;
         else if (key == "fatbin") s >> c.fatbin;
         else if (key == "frame") s >> c.frame;
         else if (key == "grid") s >> c.grid[0] >> c.grid[1] >> c.grid[2];
@@ -89,22 +198,55 @@ Capture read_meta(const fs::path &path)
                 c.params.push_back(static_cast<std::uint8_t>(std::stoul(hex.substr(i, 2), nullptr, 16)));
         } else if (key == "global") {
             std::string name, base;
-            std::uint32_t size;
+            std::uint64_t size;
             s >> name >> base >> size;
-            c.globals[name] = {static_cast<std::uint32_t>(std::stoul(base, nullptr, 16)), size};
+            globals[name] = {hex64(base), size};
         } else if (key == "texref") {
             std::string name, base;
             Capture::Tex t{};
             s >> name >> base >> t.bytes >> t.format >> t.components;
-            t.base = static_cast<std::uint32_t>(std::stoul(base, nullptr, 16));
+            t.base = static_cast<std::uint32_t>(hex64(base));
             c.textures[name] = t;
+        } else if (key == "texobj") {
+            std::string handle, base;
+            Object o{};
+            int format = 0;
+            s >> handle >> base >> o.bytes >> format >> o.components;
+            o.handle = hex64(handle);
+            o.base = hex64(base);
+            // texture_object() holds 32-bit components (u32, s32, float).
+            if ((format == 0x03 || format == 0x0a || format == 0x20) && o.components > 0) objects.push_back(o);
         } else if (key == "allocation") {
             std::string base;
-            std::uint32_t size;
+            std::uint64_t size;
             s >> base >> size;
-            c.allocations.push_back({static_cast<std::uint32_t>(std::stoul(base, nullptr, 16)), size});
+            allocations.push_back({hex64(base), size});
         }
     }
+    if (!allocations.empty()) c.upper = static_cast<std::uint32_t>(allocations.front().base >> 32);
+    std::uint64_t end = 0x10000;
+    for (const Range &a : allocations) {
+        c.allocations.push_back({c.address(a.base), static_cast<std::uint32_t>(a.size)});
+        c.address(a.base + a.size - 1);
+        end = std::max(end, (a.base & 0xffffffffu) + a.size);
+    }
+    for (const auto &g : globals) {
+        const Range &range = g.second;
+        if (c.wide && range.size != 0) {
+            end = (end + 255) & ~std::uint64_t(255);
+            c.moved.push_back({range.base, range.size, static_cast<std::uint32_t>(end)});
+            end += range.size;
+            if (end > UINT32_MAX) throw std::runtime_error("no room for module globals after the allocations");
+        }
+        c.globals[g.first] = {c.address(range.base), static_cast<std::uint32_t>(range.size)};
+    }
+    for (const Object &o : objects)
+        // An object on memory outside the window cannot belong to this module's live data.
+        if (o.base >> 32 == c.upper)
+            c.texture_objects[o.handle] = pxvk::ptx::texture_object(
+                static_cast<std::uint32_t>(o.base),
+                static_cast<std::uint32_t>(o.bytes / (4u * static_cast<unsigned>(o.components))),
+                static_cast<std::uint32_t>(o.components));
     return c;
 }
 
@@ -119,6 +261,39 @@ int ulp_distance(std::uint32_t a, std::uint32_t b)
     };
     const std::int64_t d = std::llabs(ordered(a) - ordered(b));
     return d > (1 << 30) ? (1 << 30) : static_cast<int>(d);
+}
+
+// FleX's RasterizeConvexGrid appends each convex to the list of every grid
+// cell it covers, at the position an atomic counter gives: the members of a
+// list are determined, their order is not. Sorting each list (in every image
+// alike) compares the members. The grid has 128x128 cells; parameter 4 points
+// to the lists, 128 indices each, and parameter 5 to their counts.
+// Returns the lists that overflowed, whose members depend on the order too.
+std::size_t sort_unordered_lists(const Capture &c, std::uint64_t lo, std::vector<std::uint8_t> &image)
+{
+    constexpr std::uint32_t kCells = 128 * 128, kSlots = 128;
+    if (c.kernel.rfind("_Z19RasterizeConvexGrid", 0) != 0) return 0;
+    // 96-byte structure, three float2, then the two pointers.
+    if (c.params.size() != 144) throw std::runtime_error("unexpected RasterizeConvexGrid parameters");
+    std::uint64_t lists, counts;
+    std::memcpy(&lists, c.params.data() + 120, 8);
+    std::memcpy(&counts, c.params.data() + 128, 8);
+    lists = c.address(lists) - lo;
+    counts = c.address(counts) - lo;
+    if (lists + 4ull * kCells * kSlots > image.size() || counts + 4ull * kCells > image.size())
+        throw std::runtime_error("RasterizeConvexGrid lists outside captured memory");
+    std::size_t overflowed = 0;
+    for (std::uint32_t cell = 0; cell < kCells; ++cell) {
+        std::uint32_t count, entries[kSlots];
+        std::memcpy(&count, image.data() + counts + 4ull * cell, 4);
+        if (count > kSlots) ++overflowed;
+        const std::uint32_t used = std::min(count, kSlots);
+        std::uint8_t *list = image.data() + lists + 4ull * cell * kSlots;
+        std::memcpy(entries, list, 4ull * used);
+        std::sort(entries, entries + used);
+        std::memcpy(list, entries, 4ull * used);
+    }
+    return overflowed;
 }
 
 struct ModuleCache {
@@ -181,9 +356,9 @@ int main(int argc, char **argv)
         return 2;
     }
     const auto &caps = device.caps();
-    std::printf("device: %s (subgroup %u, native ftz %d, subgroup control %d, warp subgroup %u, float atomics %d, max heap %llu MiB)\n",
+    std::printf("device: %s (subgroup %u, native ftz %d, subgroup control %d, warp subgroup %u, float atomics %d, int64 %d, max heap %llu MiB)\n",
                 caps.name.c_str(), caps.subgroup_size, caps.native_ftz, caps.subgroup_control, caps.warp_subgroup_size,
-                caps.float_atomic_add, static_cast<unsigned long long>(caps.max_heap_bytes >> 20));
+                caps.float_atomic_add, caps.int64, static_cast<unsigned long long>(caps.max_heap_bytes >> 20));
     pxvk::ptx::CompileOptions options;
     options.native_ftz = force_native_ftz || (native_ftz && caps.native_ftz);
     options.preserve_denorm = caps.preserve_denorm;
@@ -241,7 +416,7 @@ int main(int argc, char **argv)
         try {
         ordinal = static_cast<unsigned>(std::stoul(meta.stem().string().substr(8)));
         if (!wanted.empty() && std::find(wanted.begin(), wanted.end(), ordinal) == wanted.end()) continue;
-        const Capture c = read_meta(meta);
+        Capture c = read_meta(meta);
         fs::path base = meta;
         base.replace_extension("");
         ++total;
@@ -301,6 +476,7 @@ int main(int argc, char **argv)
             fail(std::string("compile: ") + e.what());
             continue;
         }
+        if (const auto *f = cache->module.find(c.kernel)) c.find_texture_objects(*f);
         // Launches whose shared memory exceeds the device limit use the
         // storage-backed variant.
         const bool storage = force_storage_shared ||
@@ -340,8 +516,8 @@ int main(int argc, char **argv)
         pxvk::vk::Shader *shader = shaders[c.kernel];
 
         // Memory image.
-        const std::vector<Region> before = read_sparse(base.string() + ".before");
-        const std::vector<Region> after = read_sparse(base.string() + ".after");
+        const std::vector<Region> before = read_sparse(base.string() + ".before", c);
+        const std::vector<Region> after = read_sparse(base.string() + ".after", c);
         std::uint64_t lo = UINT64_MAX, hi = 0;
         auto extend = [&](std::uint64_t a, std::uint64_t size) {
             lo = std::min(lo, a);
@@ -428,6 +604,35 @@ int main(int argc, char **argv)
         std::vector<std::uint8_t> expected(static_cast<std::size_t>(span), 0), original(static_cast<std::size_t>(span), 0);
         for (const auto &r : after) std::memcpy(expected.data() + (r.address - lo), r.bytes.data(), r.bytes.size());
         for (const auto &r : before) std::memcpy(original.data() + (r.address - lo), r.bytes.data(), r.bytes.size());
+        // Native's other results from the same memory, and where they differ.
+        std::vector<std::vector<std::uint8_t>> reruns;
+        for (int n = 2; fs::exists(base.string() + ".after" + std::to_string(n)); ++n) {
+            reruns.push_back(expected); // the file has the pages that differ
+            for (const auto &r : read_sparse(base.string() + ".after" + std::to_string(n), c))
+                std::memcpy(reruns.back().data() + (r.address - lo), r.bytes.data(), r.bytes.size());
+        }
+        const std::size_t overflowed = sort_unordered_lists(c, lo, expected);
+        sort_unordered_lists(c, lo, result);
+        sort_unordered_lists(c, lo, original);
+        for (auto &image : reruns) sort_unordered_lists(c, lo, image);
+        if (overflowed) std::printf("    %zu lists overflowed: their members depend on thread order\n", overflowed);
+        std::size_t native_varies = 0, varying = 0;
+        // Whether native's results differ here by at least as much as pxvk's
+        // differs from the nearest of them.
+        const auto within_native_spread = [&](std::size_t w, std::uint32_t e, std::uint32_t g) {
+            float lowest, highest, value;
+            std::memcpy(&value, &g, 4);
+            std::memcpy(&lowest, &e, 4);
+            highest = lowest;
+            for (const auto &image : reruns) {
+                float v;
+                std::memcpy(&v, image.data() + w, 4);
+                lowest = std::fmin(lowest, v);
+                highest = std::fmax(highest, v);
+            }
+            const double spread = double(highest) - double(lowest);
+            return spread > 0 && double(value) >= double(lowest) - spread && double(value) <= double(highest) + spread;
+        };
         std::size_t changed = 0, exact_mismatch = 0, close = 0, near = 0, wrong = 0, wrong_int = 0, stray = 0;
         double max_rel = 0;
         int max_ulp = 0;
@@ -447,8 +652,21 @@ int main(int argc, char **argv)
             std::memcpy(&g, result.data() + w, 4);
             std::memcpy(&o, original.data() + w, 4);
             if (e != o) ++changed;
+            bool same_as_native = e == g, unstable = false;
+            for (const auto &image : reruns) {
+                std::uint32_t v;
+                std::memcpy(&v, image.data() + w, 4);
+                unstable |= v != e;
+                same_as_native |= v == g;
+            }
+            if (unstable) ++native_varies;
             if (e == g) continue;
             ++exact_mismatch;
+            if (same_as_native || (unstable && within_native_spread(w, e, g))) {
+                ++varying;
+                report(w, e, g, o, "varying");
+                continue;
+            }
             if (e == o) ++stray; // native left it untouched
             // Memory images are untyped, and tolerances only make sense for
             // floats. Words with a zero exponent field are integers below
@@ -521,12 +739,15 @@ int main(int argc, char **argv)
             std::snprintf(text, sizeof(text), " gpu=%.3fms", best);
             timing = text;
         }
+        std::string varies;
+        if (!reruns.empty())
+            varies = " native_varies=" + std::to_string(native_varies) + " varying=" + std::to_string(varying);
         const bool ok = wrong == 0;
         if (!ok) ++failures;
         std::printf("%06u %-48s %s f=%u changed=%zu mismatched=%zu ulp4=%zu(max %d) near=%zu(rel %.1e) wrong=%zu wrong_int=%zu stray=%zu%s\n",
                     ordinal, short_name.c_str(), !ok ? "BAD  " : exact_mismatch == 0 ? "EXACT" : "ok   ",
                     c.frame, changed, exact_mismatch, close, max_ulp, near, max_rel, wrong, wrong_int, stray,
-                    timing.c_str());
+                    (varies + timing).c_str());
         if (!ok && verbose) {
             for (std::uint32_t a : wrong_addresses) {
                 std::uint32_t e, g, o;
