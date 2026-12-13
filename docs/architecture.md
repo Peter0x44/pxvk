@@ -176,6 +176,10 @@ A self-contained library (no Windows, CUDA or Vulkan dependencies).
     64-bit integers whose upper half cannot matter into 32-bit ones, and the
     rest into register pairs on devices without `shaderInt64`
     ([`64-bit.md`](64-bit.md)).
+  - Threads that return before a `bar.sync` the others wait at keep running,
+    without memory accesses, until the last barrier (`keep_exited_threads`,
+    `src/ptx/early_exit.cpp`): CUDA's barrier does not wait for exited
+    threads, Vulkan's must be reached by all ([`64-bit.md`](64-bit.md)).
   - A texture object on linear memory is a 64-bit value holding the address,
     element count and components, so fetches through one read no table. The
     runtime does not create them yet.

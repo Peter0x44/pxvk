@@ -1,4 +1,5 @@
 #include "compiler.h"
+#include "early_exit.h"
 #include "narrow.h"
 
 #include "cfg.h"
@@ -2794,12 +2795,17 @@ CompiledKernel compile_kernel(const Module &module, const std::string &entry,
     const Function *function = module.find(entry);
     if (function == nullptr || !function->is_entry || !function->has_body)
         throw Error("no kernel entry named " + entry, 1);
+    Function kept = *function;
+    const EarlyExit early_exit = keep_exited_threads(kept);
+    if (early_exit == EarlyExit::kept) function = &kept;
     std::optional<Function> rewritten = demote_f64(*function);
     // 32-bit modules rarely use 64-bit integers; where the device has them,
     // they are used as they are.
     if (module.address_size == 64 || !options.int64)
         rewritten = narrow_int64(rewritten ? *rewritten : *function, options.int64);
-    return KernelCompiler(module, rewritten ? *rewritten : *function, options).run();
+    CompiledKernel kernel = KernelCompiler(module, rewritten ? *rewritten : *function, options).run();
+    kernel.info.early_exit = early_exit;
+    return kernel;
 }
 
 } // namespace pxvk::ptx

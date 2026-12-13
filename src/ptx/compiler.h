@@ -23,6 +23,7 @@
 //   4      heap base: CUDA address of heap byte 0
 #pragma once
 
+#include "early_exit.h"
 #include "ptx.h"
 
 #include <cstdint>
@@ -154,6 +155,8 @@ struct KernelInfo {
     // Compiled with CompileOptions::emulate_warps and contains warp-
     // synchronous code, which is emulated with workgroup barriers.
     bool warp_emulated = false;
+    // Whether threads return before a barrier others wait at (early_exit.h).
+    EarlyExit early_exit = EarlyExit::none;
 };
 
 struct CompiledKernel {

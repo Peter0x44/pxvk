@@ -41,6 +41,7 @@ endif()
 add_library(pxvk-ptx STATIC
     src/ptx/parser.cpp
     src/ptx/cfg.cpp
+    src/ptx/early_exit.cpp
     src/ptx/narrow.cpp
     src/ptx/compiler.cpp
     src/ptx/fatbin.cpp)

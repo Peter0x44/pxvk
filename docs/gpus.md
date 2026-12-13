@@ -77,6 +77,9 @@ them per vendor.
   speed difference (`testing.md`).
 - **Denormals:** native `DenormFlushToZero` and `DenormPreserve`, so `.ftz`
   needs no emulation.
+- **Barriers:** a workgroup hangs if some of its threads return before a
+  barrier the others wait at. CUDA allows that, so the compiler keeps such
+  threads running to the last barrier (`src/ptx/early_exit.cpp`).
 - **Approximation units:** `rcp`, `rsqrt` and `sqrt` differ from NVIDIA by
   1–2 ULP, and iterative solvers drift a little. The regression check
   tolerates this off NVIDIA.
