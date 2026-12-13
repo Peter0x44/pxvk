@@ -32,6 +32,17 @@ cannot compile 32-bit `red.*.add.f32` for sm_120; PhysX uses only the
 lists every expected difference per GPU. `check.py` allows exactly
 those, and does not grade the two variants native CUDA cannot compile.
 
+A 64-bit build (`build\x64`, `development.md`) does the same with 64-bit
+kernels and the 64-bit driver, under its own name, and adds variants for
+64-bit addresses and texture objects. Both `red` variants compile there, so
+six variants differ on the RTX 5070. `--no-int64` compiles as for a device
+without `shaderInt64`:
+
+```powershell
+build\x64\pxvk-opcheck.exe --device nvidia
+build\x64\pxvk-opcheck.exe --device nvidia --no-int64
+```
+
 Without an NVIDIA driver, `--cpu-reference` compares pxvk with a CPU
 implementation instead, for the variants that have one: `shfl`, global
 float atomic add, `vote.ballot`, `cvt.sat` and the f64 comparisons of
@@ -306,7 +317,8 @@ The corpus is compiled three times: with maximal reconvergence, which every
 desktop driver has and `pxvk-ptxc` uses by default, and with the
 memory-fence fallback for devices without it
 (`pxvk-ptxc --no-maximal-reconvergence`), and as for a device without
-`shaderInt64` (`--no-int64`). Replay and opcheck use whichever
+`shaderInt64` (`--no-int64`). If `build/x64` has been configured it is built
+too, and its opcheck runs with and without `shaderInt64`. Replay and opcheck use whichever
 the device supports, so they test maximal reconvergence on desktop GPUs;
 `PXVK_NO_MAXIMAL_RECONVERGENCE` makes them test the fallback. On
 NVIDIA exact semantics are required; on other vendors approximation-unit

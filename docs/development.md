@@ -18,6 +18,15 @@ cmake -S . -B build/x86 -G Ninja -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc `
 cmake --build build/x86
 ```
 
+The 64-bit stage ([`64-bit.md`](64-bit.md)) has no 64-bit runtime yet, but the
+developer tools build for 64-bit, with the same w64devkit:
+
+```powershell
+cmake -S . -B build/x64 -G Ninja -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc `
+      -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ -DCMAKE_BUILD_TYPE=Release
+cmake --build build/x64
+```
+
 On Linux, add `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86`
 (as CI does); [`linux.md`](linux.md) covers that and running under Wine.
 

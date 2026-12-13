@@ -1,14 +1,19 @@
 // pxvk-opcheck: per-instruction differential testing, native CUDA vs pxvk.
 //
 //   pxvk-opcheck [--device N] [--count N] [--block N] [--filter substring]
-//                [--no-contract] [--cpu-reference]
+//                [--no-contract] [--no-int64] [--cpu-reference]
 //
 // For every instruction variant in the table below a small PTX kernel is
 // generated. Each thread reads a 16-byte input record (a, b, c, d words),
 // applies the instruction and writes a 16-byte result record. The same
-// kernel runs through the 32-bit NVIDIA driver (PTX JIT) and through the pxvk
+// kernel runs through the NVIDIA driver (PTX JIT) and through the pxvk
 // compiler on Vulkan, and the outputs are compared bit for bit. Inputs mix
 // random bit patterns, ordinary floats and special values.
+//
+// A 64-bit build uses the 64-bit driver and .address_size 64 kernels, and
+// also runs the variants that need them (64-bit addresses, texture objects).
+//
+// --no-int64 compiles as for a device without shaderInt64.
 //
 // --cpu-reference compares with a CPU implementation instead of the native
 // driver, for the variants that have one (shfl, global float atomic add), so
@@ -21,6 +26,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -36,7 +42,25 @@ using CUdevice = int;
 using CUcontext = void *;
 using CUmodule = void *;
 using CUfunction = void *;
-using CUdeviceptr = std::uint32_t;
+using CUdeviceptr = std::uintptr_t;
+
+constexpr bool k64Bit = sizeof(void *) == 8;
+
+// CUDA_RESOURCE_DESC for linear memory, and CUDA_TEXTURE_DESC (64-bit).
+struct LinearResource {
+    int type = 2; // CU_RESOURCE_TYPE_LINEAR
+    std::uint64_t address;
+    int format;
+    unsigned channels;
+    std::uint64_t bytes;
+    int reserved[26] = {};
+    unsigned flags = 0;
+};
+struct TextureDescription {
+    int words[26] = {};
+};
+static_assert(!k64Bit || (sizeof(LinearResource) == 144 && offsetof(LinearResource, flags) == 136), "CUDA_RESOURCE_DESC");
+constexpr int kFormatFloat = 0x20, kFormatInt32 = 0x0a; // CUarray_format
 
 struct Cuda {
     HMODULE dll = nullptr;
@@ -52,6 +76,7 @@ struct Cuda {
     CUresult(__stdcall *cuLaunchKernel)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned,
                                         unsigned, unsigned, void *, void **, void **) = nullptr;
     CUresult(__stdcall *cuCtxSynchronize)() = nullptr;
+    CUresult(__stdcall *cuTexObjectCreate)(std::uint64_t *, const void *, const void *, const void *) = nullptr;
     CUcontext context = nullptr;
 
     bool load()
@@ -73,7 +98,7 @@ struct Cuda {
             !get(cuModuleGetFunction, "cuModuleGetFunction") || !get(cuModuleUnload, "cuModuleUnload") ||
             !get(cuMemAlloc, "cuMemAlloc_v2") || !get(cuMemcpyHtoD, "cuMemcpyHtoD_v2") ||
             !get(cuMemcpyDtoH, "cuMemcpyDtoH_v2") || !get(cuLaunchKernel, "cuLaunchKernel") ||
-            !get(cuCtxSynchronize, "cuCtxSynchronize"))
+            !get(cuCtxSynchronize, "cuCtxSynchronize") || !get(cuTexObjectCreate, "cuTexObjectCreate"))
             return false;
         CUdevice device = 0;
         return cuInit(0) == 0 && cuDeviceGet(&device, 0) == 0 && cuCtxCreate(&context, 0, device) == 0;
@@ -317,6 +342,9 @@ Warp setp_f64_constant(const std::uint32_t *records)
 // ---- test generation ----------------------------------------------------------
 // Operand classes: f = f32, i = 32-bit int, h = 16-bit int, b = 8-bit int,
 // l = 64-bit int, p = predicate.
+// %w registers are 64-bit: %w5 and %w6 are the input and output buffers, %w7
+// and %w8 this thread's records; variants that mention them only run in a
+// 64-bit build.
 struct Variant {
     const char *text;    // instruction text with {d},{a},{b},{c} placeholders
     char dst;
@@ -505,6 +533,91 @@ const Variant kVariants[] = {
     // repeats an inline-assembly block, labels and all).
     {"{ .reg .u32 n; .reg .pred q; mov.u32 n, 0; Lp: add.u32 n, n, 1; setp.lt.u32 q, n, 3; @q bra Lp; add.u32 {a}, {a}, n; } { .reg .u32 n; .reg .pred q; mov.u32 n, 0; Lp: add.u32 n, n, 1; setp.lt.u32 q, n, 5; @q bra Lp; add.u32 {a}, {a}, n; } mov.u32 {d}, {a};", 'i', "i", scoped_label_loops},
     {"{ .reg .pred q; setp.eq.u32 q, {b}, 0; @q bra Skip; add.u32 {a}, {a}, 1; } Skip: mov.u32 {d}, {a};", 'i', "ii", branch_out_of_block},
+    // 64-bit integers (64-bit PhysX, APEX and FleX). Without shaderInt64 these
+    // become pairs of 32-bit operations (src/ptx/narrow.cpp).
+    {"sub.s64 {d}, {a}, {b};", 'l', "ll"},
+    {"add.u64 {d}, {a}, 0x1FFFFFFFF;", 'l', "l"},
+    {"add.s64 {d}, {a}, -1;", 'l', "l"},
+    {"neg.s64 {d}, {a};", 'l', "l"},
+    {"not.b64 {d}, {a};", 'l', "l"},
+    {"mul.lo.s64 {d}, {a}, {b};", 'l', "ll"},
+    {"mul.lo.u64 {d}, {a}, 48;", 'l', "l"},
+    {"mad.lo.s64 {d}, {a}, {b}, {c};", 'l', "lll"},
+    {"mul.wide.s32 {d}, {a}, {b};", 'l', "ii"},
+    {"mul.wide.u32 {d}, {a}, {b};", 'l', "ii"},
+    {"mul.wide.s32 {d}, {a}, 48;", 'l', "i"},
+    {"mad.wide.s32 {d}, {a}, {b}, {c};", 'l', "iil"},
+    {"mad.wide.u32 {d}, {a}, {b}, {c};", 'l', "iil"},
+    {"shr.u64 {d}, {a}, {b};", 'l', "li"},
+    {"shr.s64 {d}, {a}, {b};", 'l', "li"},
+    {"and.b32 %r9, {b}, 63; shl.b64 {d}, {a}, %r9;", 'l', "li"},
+    {"and.b32 %r9, {b}, 63; shr.u64 {d}, {a}, %r9;", 'l', "li"},
+    {"and.b32 %r9, {b}, 63; shr.s64 {d}, {a}, %r9;", 'l', "li"},
+    {"shl.b64 {d}, {a}, 4;", 'l', "l"},
+    {"shl.b64 {d}, {a}, 32;", 'l', "l"},
+    {"shl.b64 {d}, {a}, 40;", 'l', "l"},
+    {"shr.u64 {d}, {a}, 32;", 'l', "l"},
+    {"shr.u64 {d}, {a}, 7;", 'l', "l"},
+    {"shr.s64 {d}, {a}, 45;", 'l', "l"},
+    {"setp.lt.s64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.le.s64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.gt.s64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.ge.s64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.lt.u64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.le.u64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.gt.u64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.ge.u64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.lo.u64 {d}, {a}, {b};", 'p', "ll"},
+    {"setp.hs.u64 {d}, {a}, {b};", 'p', "ll"},
+    // Random pairs rarely have equal upper halves: give them the same one.
+    {"mov.b64 %l5, {{a}, {b}}; mov.b64 %l6, {{c}, {b}}; setp.lt.s64 {d}, %l5, %l6;", 'p', "iii"},
+    {"mov.b64 %l5, {{a}, {b}}; mov.b64 %l6, {{c}, {b}}; setp.ge.u64 {d}, %l5, %l6;", 'p', "iii"},
+    {"mov.b64 %l5, {{a}, {b}}; mov.b64 %l6, {{a}, {b}}; setp.le.s64 {d}, %l5, %l6;", 'p', "iii"},
+    {"and.b64 %l5, {a}, 0xF0000000F; setp.eq.s64 {d}, %l5, 0;", 'p', "l"},
+    {"setp.lt.and.s64 {d}, {a}, {b}, {c};", 'p', "llp"},
+    {"setp.gt.or.u64 {d}, {a}, {b}, !{c};", 'p', "llp"},
+    {"cvt.s64.s32 {d}, {a};", 'l', "i"},
+    {"cvt.u64.u32 {d}, {a};", 'l', "i"},
+    {"cvt.s64.s16 {d}, {a};", 'l', "h"},
+    {"cvt.u64.u16 {d}, {a};", 'l', "h"},
+    {"cvt.u64.s32 {d}, {a};", 'l', "i"},
+    {"popc.b64 {d}, {a};", 'i', "l"},
+    {"mov.b64 {{d}, %i5}, {a};", 'i', "l"},
+    {"mov.b64 {%i5, {d}}, {a};", 'i', "l"},
+    // Only the low half is used: computed in 32 bits in 64-bit modules.
+    {"add.s64 %l5, {a}, {b}; mul.lo.s64 %l5, %l5, {a}; shl.b64 %l5, %l5, 3; cvt.u32.u64 {d}, %l5;", 'i', "ll"},
+    {"mad.wide.s32 %l5, {a}, {b}, {c}; selp.b64 %l5, %l5, {c}, %p7; cvt.u32.u64 {d}, %l5;", 'i', "iil"},
+    // A value whose low half is used first and whose upper half later.
+    {"add.s64 %l5, {a}, {b}; cvt.u32.u64 %i5, %l5; shr.u64 %l6, %l5, 32; cvt.u32.u64 %i6, %l6; xor.b32 {d}, %i5, %i6;", 'i', "ll"},
+    {"add.s64 %l5, {a}, {b}; add.s64 %l5, %l5, %l5; sub.s64 %l5, {a}, %l5; mov.b64 {d}, %l5;", 'l', "ll"},
+    {"mov.b64 %l5, 0; setp.gt.s32 %p6, {a}, 0; @%p6 add.s64 %l5, {b}, 1; @!%p6 sub.s64 %l5, {b}, 1; mov.b64 {d}, %l5;", 'l', "il"},
+    // Loads and stores, and 64-bit addresses.
+    {"ld.global.u64 {d}, [%w7+8];", 'l', "i"},
+    {"st.global.u64 [%w8+8], {a}; ld.global.v2.u32 {%i5, %i6}, [%w8+8]; mov.b64 {d}, {%i6, %i5};", 'l', "l"},
+    {"st.global.v2.u64 [%w8], {{a}, {b}}; ld.global.v2.u64 {%l5, %l6}, [%w8]; xor.b64 {d}, %l5, %l6;", 'l', "ll"},
+    {"ld.global.s32 {d}, [%w7];", 'l', "i"},
+    {"ld.global.u32 {d}, [%w7];", 'l', "i"},
+    {"ld.global.s8 {d}, [%w7+1];", 'l', "i"},
+    {"and.b32 %r9, {a}, 0x3FF; mul.wide.s32 %w9, %r9, 16; add.s64 %w10, %w5, %w9; ld.global.u32 {d}, [%w10+4];", 'i', "i"},
+    {"and.b32 %r9, {a}, 0x3FF; cvt.s64.s32 %w9, %r9; shl.b64 %w9, %w9, 4; add.s64 %w10, %w9, %w5; add.s64 %w10, %w10, 8; ld.global.u32 {d}, [%w10+-4];", 'i', "i"},
+    {"and.b32 %r9, {a}, 0x3FF; sub.s32 %r9, 0, %r9; mul.wide.s32 %w9, %r9, 4; add.s64 %w10, %w5, %w9; ld.global.u32 {d}, [%w10+4096];", 'i', "i"},
+    {"and.b64 %w9, {a}, 1; setp.eq.s64 %p6, %w9, 0; selp.b64 %w10, %w5, %w7, %p6; ld.global.u32 {d}, [%w10];", 'i', "l"},
+    // Texture objects on linear memory (FleX): float4 and int32 elements of
+    // the input buffer, with coordinates in and out of range.
+    {"ld.param.u64 %w9, [ptexf]; and.b32 %r9, {a}, 0x3FF; tex.1d.v4.f32.s32 {%f4, %f5, %f6, {d}}, [%w9, {%r9}];", 'f', "i"},
+    {"ld.param.u64 %w9, [ptexf]; tex.1d.v4.f32.s32 {%f4, {d}, %f5, %f6}, [%w9, {{a}}];", 'f', "i"},
+    {"ld.param.u64 %w9, [ptexi]; and.b32 %r9, {a}, 0xFFF; tex.1d.v4.s32.s32 {{d}, %i5, %i6, %i7}, [%w9, {%r9}];", 'i', "i"},
+    {"ld.param.u64 %w9, [ptexi]; tex.1d.v4.s32.s32 {{d}, %i5, %i6, %i7}, [%w9, {{a}}];", 'i', "i"},
+    // FleX's SolveVelocities: max(x, 0.0) in double.
+    {"cvt.ftz.f64.f32 %d1, {a}; mov.f64 %d2, 0d0000000000000000; max.f64 %d3, %d1, %d2; cvt.rn.ftz.f32.f64 {d}, %d3;", 'f', "f"},
+    {"cvt.ftz.f64.f32 %d1, {a}; min.f64 %d3, %d1, 0d3FE0000000000000; cvt.rn.ftz.f32.f64 {d}, %d3;", 'f', "f"},
+    {"cvt.ftz.f64.f32 %d1, {a}; cvt.ftz.f64.f32 %d2, {b}; max.f64 %d3, %d1, %d2; cvt.rn.ftz.f32.f64 {d}, %d3;", 'f', "ff"},
+    // Warp votes (CUB's radix sort), also with lanes inactive. Random
+    // predicates almost never agree: combine them so that some warps do.
+    {"shr.u32 %r9, %r3, 5; and.b32 %r9, %r9, 3; setp.ne.u32 %p6, %r9, 0; or.pred %p6, %p6, {a}; vote.all.pred {d}, %p6;", 'p', "p"},
+    {"shr.u32 %r9, %r3, 5; and.b32 %r9, %r9, 3; setp.eq.u32 %p6, %r9, 0; and.pred %p6, %p6, {a}; vote.any.pred {d}, %p6;", 'p', "p"},
+    {"setp.ne.u32 {d}, 0, 0; @{a} vote.all.pred {d}, {a};", 'p', "p"},
+    {"setp.ne.u32 {d}, 0, 0; @{a} vote.any.pred {d}, !{a};", 'p', "p"},
     {"and.pred {d}, {a}, {b};", 'p', "pp"},
     {"or.pred {d}, {a}, {b};", 'p', "pp"},
     {"not.pred {d}, {a};", 'p', "p"},
@@ -553,18 +666,27 @@ std::string reg_for(char cls, int index)
     }
 }
 
+bool needs_64_bit(const Variant &v) { return std::strstr(v.text, "%w") != nullptr; }
+
 std::string make_ptx(const Variant &v)
 {
-    std::string body =
-        ".version 4.1\n.target sm_52\n.address_size 32\n"
-        ".visible .entry k(.param .u32 pin, .param .u32 pout)\n{\n"
-        ".reg .u32 %r<16>;\n.reg .f32 %f<8>;\n.reg .u32 %i<8>;\n.reg .u16 %h<8>;\n"
-        ".reg .u64 %l<8>;\n.reg .pred %p<8>;\n"
-        "mov.u32 %r1, %ctaid.x;\nmov.u32 %r2, %ntid.x;\nmov.u32 %r3, %tid.x;\n"
-        "mad.lo.s32 %r4, %r1, %r2, %r3;\nshl.b32 %r4, %r4, 4;\n"
-        "ld.param.u32 %r5, [pin];\nld.param.u32 %r6, [pout];\n"
-        "add.s32 %r7, %r5, %r4;\nadd.s32 %r8, %r6, %r4;\n"
-        "ld.global.v4.u32 {%r10, %r11, %r12, %r13}, [%r7];\n";
+    std::string body = ".version 4.1\n.target sm_52\n";
+    body += k64Bit ? ".address_size 64\n.visible .entry k(.param .u64 pin, .param .u64 pout, .param .u64 ptexf, .param .u64 ptexi)\n{\n"
+                   : ".address_size 32\n.visible .entry k(.param .u32 pin, .param .u32 pout)\n{\n";
+    body += ".reg .u32 %r<16>;\n.reg .f32 %f<8>;\n.reg .u32 %i<8>;\n.reg .u16 %h<8>;\n"
+            ".reg .u64 %l<8>;\n.reg .pred %p<8>;\n";
+    if (std::strstr(v.text, "%d1")) body += ".reg .f64 %d<8>;\n";
+    if (k64Bit) body += ".reg .u64 %w<16>;\n";
+    body += "mov.u32 %r1, %ctaid.x;\nmov.u32 %r2, %ntid.x;\nmov.u32 %r3, %tid.x;\n"
+            "mad.lo.s32 %r4, %r1, %r2, %r3;\nsetp.lt.s32 %p7, %r4, 100;\nshl.b32 %r4, %r4, 4;\n";
+    if (k64Bit)
+        body += "ld.param.u64 %w5, [pin];\nld.param.u64 %w6, [pout];\ncvt.s64.s32 %w4, %r4;\n"
+                "add.s64 %w7, %w5, %w4;\nadd.s64 %w8, %w6, %w4;\n"
+                "ld.global.v4.u32 {%r10, %r11, %r12, %r13}, [%w7];\n";
+    else
+        body += "ld.param.u32 %r5, [pin];\nld.param.u32 %r6, [pout];\n"
+                "add.s32 %r7, %r5, %r4;\nadd.s32 %r8, %r6, %r4;\n"
+                "ld.global.v4.u32 {%r10, %r11, %r12, %r13}, [%r7];\n";
     // Operand i takes input word i (64-bit operands take words 2i, 2i+1 mod 4).
     for (int i = 0; v.srcs[i]; ++i) {
         const std::string word = "%r1" + std::to_string(i);
@@ -585,6 +707,14 @@ std::string make_ptx(const Variant &v)
     };
     replace("{d}", reg_for(v.dst, 0));
     for (int i = 0; v.srcs[i]; ++i) replace(std::string("{") + char('a' + i) + "}", reg_for(v.srcs[i], i + 1));
+    if (k64Bit) {
+        // The variants address this thread's output record, and shared
+        // memory, with 32-bit registers.
+        replace("[%r8", "[%w8");
+        replace("mov.u32 %r12, opsh;", "mov.u64 %w12, opsh;");
+        replace("add.u32 %r12, %r12, %r13;", "cvt.u64.u32 %w13, %r13; add.s64 %w12, %w12, %w13;");
+        replace("[%r12]", "[%w12]");
+    }
     body += text + "\n";
     switch (v.dst) {
     case 'f': body += "mov.b32 %r14, %f0;\nmov.u32 %r15, 0;\n"; break;
@@ -593,7 +723,8 @@ std::string make_ptx(const Variant &v)
     case 'p': body += "selp.u32 %r14, 1, 0, %p0;\nmov.u32 %r15, 0;\n"; break;
     default: body += "mov.u32 %r14, %i0;\nmov.u32 %r15, 0;\n"; break;
     }
-    body += "st.global.v4.u32 [%r8], {%r14, %r15, %r10, %r11};\nret;\n}\n";
+    body += k64Bit ? "st.global.v4.u32 [%w8]" : "st.global.v4.u32 [%r8]";
+    body += ", {%r14, %r15, %r10, %r11};\nret;\n}\n";
     return body;
 }
 
@@ -631,6 +762,7 @@ int main(int argc, char **argv)
     std::string filter;
     bool no_contraction = false;
     bool cpu_reference = false;
+    bool int64 = true;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--device" && i + 1 < argc) device_selector = argv[++i];
@@ -638,6 +770,7 @@ int main(int argc, char **argv)
         else if (arg == "--block" && i + 1 < argc) block = static_cast<std::uint32_t>(std::atoi(argv[++i]));
         else if (arg == "--filter" && i + 1 < argc) filter = argv[++i];
         else if (arg == "--no-contract") no_contraction = true;
+        else if (arg == "--no-int64") int64 = false;
         else if (arg == "--cpu-reference") cpu_reference = true;
     }
     // Whole warps only: shfl from a lane past the end of the block is undefined.
@@ -668,12 +801,29 @@ int main(int argc, char **argv)
     options.subgroup_ballot = device.caps().subgroup_ballot;
     if (device.caps().maximal_reconvergence) options.warp_sync = pxvk::ptx::CompileOptions::WarpSync::maximal;
     options.no_contraction = no_contraction;
+    options.int64 = int64 && device.caps().int64;
+    std::printf("%d-bit kernels, %s shaderInt64\n", k64Bit ? 64 : 32, options.int64 ? "with" : "without");
 
     const std::size_t bytes = count * 16;
     CUdeviceptr native_in = 0, native_out = 0;
     if (!cpu_reference) {
         cuda.cuMemAlloc(&native_in, bytes);
         cuda.cuMemAlloc(&native_out, bytes);
+    }
+    std::uint64_t native_textures[2] = {};
+    if (!cpu_reference && k64Bit) {
+        LinearResource resource;
+        const TextureDescription description; // coordinates and elements as they are
+        resource.address = native_in;
+        resource.bytes = bytes;
+        for (int i = 0; i < 2; ++i) {
+            resource.format = i == 0 ? kFormatFloat : kFormatInt32;
+            resource.channels = i == 0 ? 4 : 1;
+            if (cuda.cuTexObjectCreate(&native_textures[i], &resource, &description, nullptr) != 0) {
+                std::fprintf(stderr, "cuTexObjectCreate failed\n");
+                return 2;
+            }
+        }
     }
     // Vulkan layout: input at heap offset 0, output after it.
     const std::uint32_t base = 0x10000;
@@ -685,6 +835,7 @@ int main(int argc, char **argv)
     for (const Variant &v : kVariants) {
         if (!filter.empty() && std::string(v.text).find(filter) == std::string::npos) continue;
         if (cpu_reference && !v.reference) continue;
+        if (!k64Bit && needs_64_bit(v)) continue;
         const std::string ptx = make_ptx(v);
         const std::vector<std::uint32_t> input = make_inputs(count, seed++);
         std::vector<std::uint32_t> native(count * 4), vulkan(count * 4);
@@ -707,7 +858,7 @@ int main(int argc, char **argv)
                 continue;
             }
             cuda.cuMemcpyHtoD(native_in, input.data(), bytes);
-            void *params[] = {&native_in, &native_out};
+            void *params[] = {&native_in, &native_out, &native_textures[0], &native_textures[1]};
             cuda.cuLaunchKernel(function, static_cast<unsigned>(count / block), 1, 1, block, 1, 1, 0, nullptr, params,
                                 nullptr);
             cuda.cuCtxSynchronize();
@@ -721,8 +872,12 @@ int main(int argc, char **argv)
             auto *shader = device.create_shader(kernel.spirv, kernel.info.launch_block_bytes,
                                                 kernel.info.warp_synchronous, false, error);
             const std::uint32_t launch_params[2] = {base, static_cast<std::uint32_t>(base + bytes)};
+            const std::uint64_t launch_params64[4] = {
+                base, base + bytes, pxvk::ptx::texture_object(base, static_cast<std::uint32_t>(count), 4),
+                pxvk::ptx::texture_object(base, static_cast<std::uint32_t>(count * 4), 1)};
             std::vector<std::uint8_t> launch(kernel.info.launch_block_bytes, 0);
-            std::memcpy(launch.data(), launch_params, 8);
+            if (k64Bit) std::memcpy(launch.data(), launch_params64, sizeof(launch_params64));
+            else std::memcpy(launch.data(), launch_params, sizeof(launch_params));
             pxvk::vk::DispatchShape shape;
             shape.grid[0] = static_cast<std::uint32_t>(count / block);
             shape.block[0] = block;

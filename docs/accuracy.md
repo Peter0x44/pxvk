@@ -23,8 +23,8 @@ allows these and fails on any other.
 | `rcp.rn.f32`, `sqrt.rn.f32` | differ | ≤ 1 ULP | the same |
 | `rem.s32` | differs | exact | [NVIDIA's `OpSRem`](#rems32-on-nvidia) |
 | `div.full`, `div.approx`, `rcp`/`rsqrt`/`sqrt.approx` | exact | ≤ 2 ULP | [approximation units](#approximation-units-outside-nvidia) |
-| `atom.global.add.f32` | exact | differs | [float atomics](#float-atomics-and-subnormals) |
-| the two `red.add.f32` variants | native JIT failed | native JIT failed | not a pxvk difference: driver 621.01 cannot compile 32-bit `red.add.f32` for sm_120 (PhysX uses only the `atom` forms); `check.py` only runs opcheck on older NVIDIA cards, where they compile |
+| `atom.global.add.f32`, `red.global.add.f32` (64-bit) | exact | differs | [float atomics](#float-atomics-and-subnormals) |
+| the two `red.add.f32` variants (32-bit) | native JIT failed | native JIT failed | not a pxvk difference: driver 621.01 cannot compile 32-bit `red.add.f32` for sm_120 (PhysX uses only the `atom` forms); `check.py` only runs opcheck on older NVIDIA cards, where they compile |
 
 ## Denormals on NVIDIA
 

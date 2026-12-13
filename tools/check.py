@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """pxvk regression checks.
 
-  check.py [--build DIR] [--ptx DIR] [--captures DIR ...] [--device NAME ...]
+  check.py [--build DIR] [--build64 DIR] [--ptx DIR] [--captures DIR ...] [--device NAME ...]
            [--no-opcheck]
 
 Steps (each skipped when its inputs are absent):
-  1. build the 32-bit tree with CMake/Ninja (i686 MinGW by default)
+  1. build the 32-bit tree with CMake/Ninja (i686 MinGW by default), and the
+     64-bit one (--build64, build/x64) if it has been configured
   2. compile every kernel entry of every module in --ptx with pxvk-ptxc and
      validate the SPIR-V with spirv-val (when on PATH): first with maximal
      reconvergence, as on desktop drivers, then with the memory-fence
@@ -14,7 +15,8 @@ Steps (each skipped when its inputs are absent):
   3. pxvk-opcheck: every PhysX instruction variant against native CUDA
      (needs the NVIDIA driver; on RTX 50 cards it runs a copy renamed to a
      game the driver allows). The accepted differences in docs/accuracy.md
-     are expected; any other fails the check
+     are expected; any other fails the check. The 64-bit build's opcheck
+     runs too, with and without shaderInt64
   4. pxvk-replay of every capture directory on every --device; any launch
      graded BAD or FAIL fails the check, except kernels in RACY_KERNELS
 
@@ -41,9 +43,64 @@ def step(title):
     print(f"\n== {title}", flush=True)
 
 
+def run_opcheck(opcheck, flags, label, devices, failures):
+    """Runs one build's pxvk-opcheck on every device and grades the result."""
+    original = opcheck
+    renamed = None  # temporary folder holding the renamed copy (RTX 50)
+    for device in devices:
+        arguments = flags + (["--device", device] if device else [])
+        where = f"{label}, {device or 'default'}"
+        r = subprocess.run([str(opcheck)] + arguments, capture_output=True, text=True)
+        if "native CUDA unavailable" in r.stderr and renamed is None:
+            # On RTX 50 cards the driver gives 32-bit CUDA only to the
+            # executable names of games it allows (docs/nvidia-32bit-physx.md):
+            # run a copy named like one of them instead.
+            renamed = tempfile.TemporaryDirectory()
+            opcheck = Path(renamed.name) / "borderlands2.exe"
+            shutil.copy2(original, opcheck)
+            print(f"  native CUDA refused for pxvk-opcheck.exe; running a copy as {opcheck.name}")
+            r = subprocess.run([str(opcheck)] + arguments, capture_output=True, text=True)
+        if "native CUDA unavailable" in r.stderr:
+            print(f"  {label}: skipped: no native CUDA driver")
+            break
+        # 0: all exact, 1: some variants differ (graded below); anything
+        # else is a setup error (e.g. no such Vulkan device) or a crash.
+        if r.returncode not in (0, 1) or not r.stdout:
+            reason = r.stderr.strip() or f"exit code {r.returncode}"
+            print(f"  {where}: pxvk-opcheck failed: {reason}")
+            failures.append(f"opcheck {where}: {reason}")
+            continue
+        differing = [l for l in r.stdout.splitlines() if "mismatches" in l or "failed" in l]
+        # The accepted differences in docs/accuracy.md: .rn division and
+        # square roots are not correctly rounded in Vulkan; on NVIDIA,
+        # instructions without .ftz flush denormals and the driver's
+        # OpSRem is wrong for negative operands. On other hardware the
+        # approximation units (rcp/rsqrt/sqrt and div.full/div.approx
+        # built on rcp) differ by a few ULP, and the native float atomic
+        # of newer Intel iGPUs keeps a subnormal in memory.
+        nvidia = "NVIDIA" in r.stdout.splitlines()[0]
+        rounding = ("div.rn.f32", "rcp.rn.f32", "sqrt.rn.f32")
+        allowed = rounding + (("add.f32", "mul.f32", "rem.s32") if nvidia else (
+            "div.full", "div.approx", "rcp.approx", "rsqrt.approx", "sqrt.approx",
+            "st.global.f32 [%r8+12], {a}; atom.global.add.f32",
+            "st.global.f32 [%r8+12], {a}; red.global.add.f32"))
+        # The driver for RTX 50 cards cannot compile 32-bit red.*.add.f32
+        # for sm_90 and later (ptxas: "32-Bit ABI ... is not supported");
+        # PhysX uses only the atom forms. Such a variant is not compared.
+        def native_unsupported(line):
+            return "native JIT failed" in line and "32-Bit ABI" in line and "red." in line
+        unexpected = [l for l in differing
+                      if not native_unsupported(l) and (not l.startswith(allowed) or "failed" in l)]
+        print(f"  {where}: {len(differing)} differing variant(s), {len(unexpected)} unexpected")
+        failures += [f"opcheck {where}: {l}" for l in unexpected]
+    if renamed is not None:
+        renamed.cleanup()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", default=str(ROOT / "build" / "x86"))
+    parser.add_argument("--build64", default=str(ROOT / "build" / "x64"))
     parser.add_argument("--ptx", help="directory of extracted .ptx modules")
     parser.add_argument("--captures", nargs="*", default=[], help="capture directories (nvcuda-trace output)")
     parser.add_argument("--device", nargs="*", default=[""], help="Vulkan device name fragments to test")
@@ -53,6 +110,8 @@ def main():
     if not args.device:
         args.device = [""]  # a bare --device means the default device, not none
     build = Path(args.build)
+    build64 = Path(args.build64)
+    has_64_bit = (build64 / "build.ninja").exists()
     failures = []
 
     if not args.no_build:
@@ -65,6 +124,11 @@ def main():
         if subprocess.run(["cmake", "--build", str(build)]).returncode != 0:
             print("build failed")
             return 1
+        if has_64_bit:
+            step("build (64-bit)")
+            if subprocess.run(["cmake", "--build", str(build64)]).returncode != 0:
+                print("64-bit build failed")
+                return 1
 
     if args.ptx and not any(Path(args.ptx).glob("*.ptx")):
         step(f"compile corpus {args.ptx}")
@@ -107,54 +171,12 @@ def main():
 
     if not args.no_opcheck:
         step("instruction semantics vs native CUDA")
-        opcheck = build / "pxvk-opcheck.exe"
-        renamed = None  # temporary folder holding the renamed copy (RTX 50)
-        for device in args.device:
-            device_args = ["--device", device] if device else []
-            r = subprocess.run([str(opcheck)] + device_args, capture_output=True, text=True)
-            if "native CUDA unavailable" in r.stderr and renamed is None:
-                # On RTX 50 cards the driver gives 32-bit CUDA only to the
-                # executable names of games it allows (docs/nvidia-32bit-physx.md):
-                # run a copy named like one of them instead.
-                renamed = tempfile.TemporaryDirectory()
-                opcheck = Path(renamed.name) / "borderlands2.exe"
-                shutil.copy2(build / "pxvk-opcheck.exe", opcheck)
-                print(f"  native 32-bit CUDA refused for pxvk-opcheck.exe; running a copy as {opcheck.name}")
-                r = subprocess.run([str(opcheck)] + device_args, capture_output=True, text=True)
-            if "native CUDA unavailable" in r.stderr:
-                print("  skipped: no native CUDA driver")
-                break
-            # 0: all exact, 1: some variants differ (graded below); anything
-            # else is a setup error (e.g. no such Vulkan device) or a crash.
-            if r.returncode not in (0, 1) or not r.stdout:
-                reason = r.stderr.strip() or f"exit code {r.returncode}"
-                print(f"  {device or 'default'}: pxvk-opcheck failed: {reason}")
-                failures.append(f"opcheck {device}: {reason}")
-                continue
-            differing = [l for l in r.stdout.splitlines() if "mismatches" in l or "failed" in l]
-            # The accepted differences in docs/accuracy.md: .rn division and
-            # square roots are not correctly rounded in Vulkan; on NVIDIA,
-            # instructions without .ftz flush denormals and the driver's
-            # OpSRem is wrong for negative operands. On other hardware the
-            # approximation units (rcp/rsqrt/sqrt and div.full/div.approx
-            # built on rcp) differ by a few ULP, and the native float atomic
-            # of newer Intel iGPUs keeps a subnormal in memory.
-            nvidia = "NVIDIA" in r.stdout.splitlines()[0] if r.stdout else False
-            rounding = ("div.rn.f32", "rcp.rn.f32", "sqrt.rn.f32")
-            allowed = rounding + (("add.f32", "mul.f32", "rem.s32") if nvidia else (
-                "div.full", "div.approx", "rcp.approx", "rsqrt.approx", "sqrt.approx",
-                "st.global.f32 [%r8+12], {a}; atom.global.add.f32"))
-            # The driver for RTX 50 cards cannot compile 32-bit red.*.add.f32
-            # for sm_90 and later (ptxas: "32-Bit ABI ... is not supported");
-            # PhysX uses only the atom forms. Such a variant is not compared.
-            def native_unsupported(line):
-                return "native JIT failed" in line and "32-Bit ABI" in line and "red." in line
-            unexpected = [l for l in differing
-                          if not native_unsupported(l) and (not l.startswith(allowed) or "failed" in l)]
-            print(f"  {device or 'default'}: {len(differing)} differing variant(s), {len(unexpected)} unexpected")
-            failures += [f"opcheck {device}: {l}" for l in unexpected]
-        if renamed is not None:
-            renamed.cleanup()
+        run_opcheck(build / "pxvk-opcheck.exe", [], "32-bit", args.device, failures)
+        if has_64_bit:
+            for flags, label in (([], "64-bit"), (["--no-int64"], "64-bit without shaderInt64")):
+                run_opcheck(build64 / "pxvk-opcheck.exe", flags, label, args.device, failures)
+        else:
+            print(f"  64-bit skipped: no build in {build64} (docs/development.md)")
 
     for capture in args.captures:
         for device in args.device:
