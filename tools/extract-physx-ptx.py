@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import struct
+import zlib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -16,6 +17,7 @@ FATBIN_VERSION = 1
 FILE_HEADER_VERSION = 0x101  # CUDA 5+
 FILE_HEADER_VERSION_CUDA4 = 0x100  # CUDA 4.x (e.g. Borderlands 2's PhysX 2.8.4.6)
 FILE_KIND_PTX = 1
+FLAG_COMPRESSED_ZLIB = 0x1000
 FLAG_COMPRESSED_LZ4 = 0x2000
 FLAG_COMPRESSED_ZSTD = 0x8000
 ENTRY_RE = re.compile(rb"\.entry\s+([A-Za-z0-9_$]+)")
@@ -162,6 +164,9 @@ def extract_modules(binary: bytes) -> tuple[list[Module], dict[str, bytes]]:
                         payload_offset : payload_offset + compressed_size
                     ]
                     ptx = decompress_lz4_block(compressed, uncompressed_size)
+                elif flags & FLAG_COMPRESSED_ZLIB:
+                    stream = binary[payload_offset : payload_offset + payload_size]
+                    ptx = zlib.decompressobj().decompress(stream).rstrip(b"\0")
                 else:
                     ptx = binary[payload_offset : payload_offset + payload_size].rstrip(
                         b"\0"

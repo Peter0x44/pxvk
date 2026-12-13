@@ -18,7 +18,7 @@ application ── PhysX 2.8 ── cudart32_xx.dll ── nvcuda.dll (pxvk)
 
 A self-contained library (no Windows, CUDA or Vulkan dependencies).
 
-- `fatbin.cpp` decodes classic fatbin containers (raw or LZ4 PTX payloads).
+- `fatbin.cpp` decodes classic fatbin containers (raw, LZ4 or zlib PTX payloads).
 - `parser.cpp` parses PTX into an AST. Parsing is permissive about which
   instructions appear; checks happen when an entry is compiled, so
   unsupported instructions in unlaunched kernels do not block module
