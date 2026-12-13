@@ -93,6 +93,10 @@ them). Stages are taken on one at a time, in this order:
    pxvk 2.0.0 announced it for the next release. nanofuxion's experimental
    `x64` branch (a 64-bit build tried with the FleX demo, without native
    traces; not merged) may help, but the stage still starts with traces.
+   Arkham Knight's paper debris uses an early FleX, and this stage includes
+   that one build: the trace showed it needs less than the game's smoke, so
+   it comes first (decided December 2026). The state of the stage is in
+   `docs/64-bit.md`.
 5. **Later: NVIDIA FleX.** GPU PhysX in games largely ended around
    2015–2016 with Arkham Knight; the newer NVIDIA simulation in games is
    FleX, a separate particle-based library: Fallout 4's weapon debris

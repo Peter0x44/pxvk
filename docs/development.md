@@ -59,6 +59,7 @@ run the GPU tests.
 | [`install.md`](install.md) | installing, running and reporting (for testers) |
 | [`linux.md`](linux.md) | building on Linux and running under Wine |
 | [`compatibility.md`](compatibility.md) | PhysX runtimes, games and what pxvk runs |
+| [`64-bit.md`](64-bit.md) | 64-bit games: status, what Batman: Arkham Knight needs, and the design |
 | [`gpus.md`](gpus.md) | tested GPUs, vendor quirks, subgroup sizes and extension support |
 | [`nvidia-32bit-physx.md`](nvidia-32bit-physx.md) | how NVIDIA's driver restores 32-bit PhysX on RTX 50 |
 | [`integrated-gpu-heap.md`](integrated-gpu-heap.md) | why the CUDA heap can come from system memory on integrated GPUs, its 32-bit address-space cost, and the measurements |

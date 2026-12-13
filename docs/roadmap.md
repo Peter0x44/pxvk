@@ -9,11 +9,17 @@ the end of `docs/architecture.md`.
 Chosen in December 2026, after stage 3, and announced with pxvk 2.0.0 for
 the next release. As the charter says, it starts with traces, not code:
 
-- a 64-bit build of `tools/nvcuda-trace`;
+- a 64-bit build of `tools/nvcuda-trace` (done, December 2026; `testing.md`);
 - a native trace of Batman: Arkham Knight, to see its PTX (64-bit
-  pointers), the runtimes it loads and any graphics interop;
+  pointers), the runtimes it loads and any graphics interop (done, December
+  2026);
 - then the design for 64-bit device pointers, which the current one (a
-  32-bit offset into one buffer) cannot express.
+  32-bit offset into one buffer) cannot express (done in the compiler).
+
+[`64-bit.md`](64-bit.md) has the trace's findings, the design and the order
+of work: Arkham Knight's paper debris first, then its smoke, and Direct3D 11
+sharing last. Its debris kernels now match native in replays on NVIDIA and
+Intel. Next: the 64-bit runtime.
 
 nanofuxion's experimental `x64` branch (a 64-bit build tried with the FleX
 demo, not merged) is a reference, not a starting point to merge.
