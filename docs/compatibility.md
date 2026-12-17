@@ -39,7 +39,7 @@ passes `spirv-val`; it does not mean the results were compared with native.
 | APEX Turbulence x86 | 9 modules | 43 of 45 kernels compile; never run | two double-to-float grid copies load `.f64` |
 | `Engine\4F8D3BB436C7`: PhysX 2.8.4.9 core, APEX 1.3.0.4 Particles and TurbulenceFS (CHECKED builds), `PhysX3GpuCHECKED_x86` | 17 + 14 + 9 + 1 modules | **runs in Batman: Arkham Origins**; 190 of 193 kernels compile | `madc.hi.u32` (IOFX mesh output) and two double-to-float grid copies, none launched natively |
 | GRB x86 (`GRB_1_x86`, GPU rigid bodies; `Engine\07022E82A068`) | 22 modules | 220 of 222 kernels compile; never run, and not needed: Batman: Arkham Origins' destruction module names this folder but the game leaves GRB disabled (below); The Bureau: XCOM Declassified may use its own copy (unverified) | `bfind`, `.f64`; 65 kernels need texture objects, which pxvk has only on linear memory (not checked whether that is enough) |
-| 64-bit: `PhysXCore64` 2.8.3, `PhysX3Gpu_x64` 3.3.1.4 | 64-bit pointers | charter stage 4, the current one; the compiler and runtime handle 64-bit pointers; both PhysX 3 GPU and FleX load in Batman: Arkham Knight, where the paper debris runs | [`64-bit.md`](64-bit.md) |
+| 64-bit: `PhysXCore64` 2.8.3, `PhysX3Gpu_x64` 3.3.1.4 | 64-bit pointers | charter stage 4, the current one; the compiler and runtime handle 64-bit pointers; both PhysX 3 GPU and FleX load in Batman: Arkham Knight, where the paper debris and the smoke run | [`64-bit.md`](64-bit.md) |
 
 The whole 2.7/2.8 family compiles: all 17 GPU runtimes, 1,824 kernels,
 every one passing `spirv-val` (October 2026). The last gaps were float
@@ -371,12 +371,12 @@ Knight, Metro 2033 Redux, Metro: Last Light Redux, Metro Exodus, Call of
 Duty: Ghosts, Lords of the Fallen (2014); Fallout 4's weapon debris and
 Killing Floor 2's gore use FleX, a separate CUDA library. Their runtimes are
 mostly PhysX 3.x, whose PTX uses 64-bit pointers. This is the charter's
-current stage: pxvk has a 64-bit build, which runs the first effect of the
-first game.
+current stage: pxvk has a 64-bit build, which runs the first game's two
+effects.
 
 Batman: Arkham Knight is the first target: its interactive smoke uses APEX
 TurbulenceFS and PhysX 3.3, its paper debris an early NVIDIA FleX. It has
-been traced natively, and its paper debris runs on pxvk; what it needs, and the
+been traced natively, and both effects run on pxvk; what they need, and the
 state of 64-bit support, are in [`64-bit.md`](64-bit.md).
 
 ## Games with their own CUDA effects

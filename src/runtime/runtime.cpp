@@ -17,6 +17,10 @@
 #include "cuda_abi.h"
 #include "runtime.h"
 
+#include <d3d10.h>
+#include <d3d11.h>
+#include <d3d11_4.h>
+
 #include "compiler.h"
 #include "device.h"
 #include "fatbin.h"
@@ -100,10 +104,18 @@ private:
 // ---- runtime objects --------------------------------------------------------
 struct Module;
 
+struct GraphicsResource;
+
 // A CUDA array: rows in the heap, as kernels expect them (ptx::array_object).
 struct Array {
     std::uint32_t address = 0;
     PxvkArray3DDesc desc{}; // as given: height is 0 for 1D, depth for 1D and 2D
+    // The registered Direct3D resource this array stands for, and the rows
+    // copies wrote since it was mapped, counted across slices: [first, end)
+    // ranges, which may overlap. Rows between them must keep what Direct3D
+    // has, as natively.
+    GraphicsResource *graphics = nullptr;
+    std::vector<std::pair<std::size_t, std::size_t>> written;
 
     std::size_t height() const { return std::max<std::size_t>(desc.height, 1); }
     std::size_t depth() const { return std::max<std::size_t>(desc.depth, 1); }
@@ -228,6 +240,8 @@ struct State {
     CUcontext primary_context = nullptr; // see dark_cudart_context
     std::map<CUtexObject, TexObject> texobjects, surfobjects;
     std::set<Array *> arrays;
+    std::set<GraphicsResource *> graphics;
+    std::uint64_t d3d_uploads = 0, d3d_upload_bytes = 0; // to Direct3D 11 textures on unmap
     std::map<char *, HostRegion> host;
     std::set<Context *> contexts;
     std::set<Event *> events;
@@ -654,11 +668,12 @@ void log_stats(State &s)
     s.last_stats_launches = s.launches;
     const auto &st = s.device.stats();
     s.log.write("stats launches=%llu syncs=%llu submits=%llu pipelines=%llu up=%lluKiB down=%lluKiB "
-                "wait=%.1fms pipeline_create=%.1fms",
+                "wait=%.1fms pipeline_create=%.1fms d3d11=%llu/%lluKiB",
                 static_cast<unsigned long long>(s.launches), static_cast<unsigned long long>(s.syncs),
                 static_cast<unsigned long long>(st.submits), static_cast<unsigned long long>(st.pipelines),
                 static_cast<unsigned long long>(st.upload_bytes >> 10),
-                static_cast<unsigned long long>(st.download_bytes >> 10), st.wait_ms, st.pipeline_ms);
+                static_cast<unsigned long long>(st.download_bytes >> 10), st.wait_ms, st.pipeline_ms,
+                static_cast<unsigned long long>(s.d3d_uploads), static_cast<unsigned long long>(s.d3d_upload_bytes >> 10));
     if (s.profile) {
         for (const auto &k : s.device.take_profile())
             s.log.write("profile %-60.60s count=%llu total=%.2fms avg=%.4fms", k.first.c_str(),
@@ -1649,7 +1664,7 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuArrayDestroy(CUarray array)
 {
     LOCK;
     Array *a = array_of(s, array);
-    if (!a) return CUDA_ERROR_INVALID_HANDLE;
+    if (!a || a->graphics) return CUDA_ERROR_INVALID_HANDLE; // a registered resource's goes with it
     for (TexRef *t : s.texrefs)
         if (t->array == a) t->array = nullptr;
     release(s, a->address); // pending work may still use it: see cuMemFree_v2
@@ -1722,6 +1737,13 @@ CUresult copy_3d(State &s, const PxvkCopy3D &copy, bool async)
                 : to.host ? copy_dtoh(s, to.host + t, source, bytes, async)
                           : copy_dtod(s, target, source, bytes);
         }
+    }
+    if (r == CUDA_SUCCESS && copy.destination.memory_type == PXVK_MEMORY_TYPE_ARRAY) {
+        Array *a = array_of(s, copy.destination.array);
+        if (a->graphics)
+            for (std::size_t z = copy.destination.z; z < copy.destination.z + copy.depth; ++z)
+                a->written.emplace_back(z * a->height() + copy.destination.y,
+                                        z * a->height() + copy.destination.y + copy.height);
     }
     return r;
 }
@@ -1939,6 +1961,289 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuSurfObjectCreate(CUsurfObject *object, const
 }
 
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuSurfObjectDestroy(CUsurfObject object) { LOCK; return destroy_object(s.surfobjects, object); }
+
+// ============================================================================
+// Direct3D 11 interop
+// ============================================================================
+// A registered Direct3D 11 2D texture is a CUDA array of the same shape in
+// the heap. Interop here is one-way, as Batman: Arkham Knight's smoke uses
+// it: the resource is mapped write-discard, filled with copies, and on unmap
+// the rows the copies wrote are read back through host memory and written to
+// the texture with UpdateSubresource. That works whichever GPU and Direct3D
+// implementation (DXVK, wined3d) the game renders with. CUDA's own map and
+// unmap work in the Direct3D context too, so applications already make these
+// calls where they may use it; Direct3D's multithread lock is still taken
+// around the write in case the game has it on.
+namespace {
+
+struct GraphicsResource {
+    ID3D11Resource *resource = nullptr; // referenced while registered
+    ID3D11DeviceContext *context = nullptr;
+    Array *array = nullptr;
+    vk::HostBuffer *staging = nullptr; // rows read back on unmap
+    char *staging_mapped = nullptr;
+    unsigned register_flags = 0, map_flags = PXVK_GRAPHICS_MAP_NONE;
+    bool mapped = false;
+};
+
+GraphicsResource *graphics_of(State &s, CUgraphicsResource handle)
+{
+    const auto found = s.graphics.find(reinterpret_cast<GraphicsResource *>(handle));
+    return found == s.graphics.end() ? nullptr : *found;
+}
+
+// The CUDA array format of a DXGI format, for those arrays support.
+bool array_format(DXGI_FORMAT format, CUarray_format &out, unsigned &channels)
+{
+    switch (format) {
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: out = PXVK_FORMAT_FLOAT; channels = 4; return true;
+    case DXGI_FORMAT_R32G32_FLOAT: out = PXVK_FORMAT_FLOAT; channels = 2; return true;
+    case DXGI_FORMAT_R32_FLOAT: out = PXVK_FORMAT_FLOAT; channels = 1; return true;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: out = PXVK_FORMAT_HALF; channels = 4; return true;
+    case DXGI_FORMAT_R16G16_FLOAT: out = PXVK_FORMAT_HALF; channels = 2; return true;
+    case DXGI_FORMAT_R16_FLOAT: out = PXVK_FORMAT_HALF; channels = 1; return true;
+    case DXGI_FORMAT_R32G32B32A32_UINT: out = PXVK_FORMAT_UINT32; channels = 4; return true;
+    case DXGI_FORMAT_R32G32_UINT: out = PXVK_FORMAT_UINT32; channels = 2; return true;
+    case DXGI_FORMAT_R32_UINT: out = PXVK_FORMAT_UINT32; channels = 1; return true;
+    case DXGI_FORMAT_R32G32B32A32_SINT: out = PXVK_FORMAT_SINT32; channels = 4; return true;
+    case DXGI_FORMAT_R32G32_SINT: out = PXVK_FORMAT_SINT32; channels = 2; return true;
+    case DXGI_FORMAT_R32_SINT: out = PXVK_FORMAT_SINT32; channels = 1; return true;
+    default: return false;
+    }
+}
+
+void destroy_graphics(State &s, GraphicsResource *g)
+{
+    if (g->staging) s.device.free_host(g->staging);
+    if (g->array) {
+        for (TexRef *t : s.texrefs)
+            if (t->array == g->array) t->array = nullptr;
+        release(s, g->array->address); // pending work may still use it: see cuMemFree_v2
+        s.arrays.erase(g->array);
+        delete g->array;
+    }
+    if (g->context) g->context->Release();
+    if (g->resource) g->resource->Release();
+    s.graphics.erase(g);
+    delete g;
+}
+
+} // namespace
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsD3D11RegisterResource(CUgraphicsResource *out, ID3D11Resource *resource,
+                                                                 unsigned int flags)
+{
+    if (!out || !resource) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    REQUIRE;
+    D3D11_RESOURCE_DIMENSION dimension = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    resource->GetType(&dimension);
+    ID3D11Texture2D *texture = nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+    if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D &&
+        SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&texture)))) {
+        texture->GetDesc(&desc);
+        texture->Release();
+    }
+    CUarray_format format = 0;
+    unsigned channels = 0;
+    if (!texture || desc.MipLevels != 1 || desc.ArraySize != 1 || desc.SampleDesc.Count != 1 ||
+        !array_format(desc.Format, format, channels) || desc.Width > ptx::kArrayMaxWidth ||
+        desc.Height > ptx::kArrayMaxHeight || (flags & ~unsigned{PXVK_GRAPHICS_REGISTER_SURFACE_LDST}) != 0) {
+        s.log.write("cuGraphicsD3D11RegisterResource: unsupported resource dimension=%d %ux%u mips=%u layers=%u "
+                    "samples=%u dxgi_format=%d flags=0x%x",
+                    static_cast<int>(dimension), desc.Width, desc.Height, desc.MipLevels, desc.ArraySize,
+                    desc.SampleDesc.Count, static_cast<int>(desc.Format), flags);
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    auto g = std::make_unique<GraphicsResource>();
+    g->register_flags = flags;
+    auto a = std::make_unique<Array>();
+    a->desc = {desc.Width, desc.Height, 0, format, channels,
+               (flags & PXVK_GRAPHICS_REGISTER_SURFACE_LDST) ? unsigned{PXVK_ARRAY_SURFACE_LDST} : 0u};
+    a->graphics = g.get();
+    CUresult r = allocate(s, a->bytes(), ptx::kArrayAlignment, a->address);
+    if (r != CUDA_SUCCESS) return r;
+    std::string error;
+    void *mapped = nullptr;
+    g->staging = s.device.allocate_host(a->bytes(), &mapped, error);
+    if (!g->staging) {
+        release(s, a->address);
+        return failure(s, "cuGraphicsD3D11RegisterResource", error, CUDA_ERROR_OUT_OF_MEMORY);
+    }
+    g->staging_mapped = static_cast<char *>(mapped);
+    ID3D11Device *device = nullptr;
+    resource->GetDevice(&device);
+    device->GetImmediateContext(&g->context);
+    device->Release();
+    resource->AddRef();
+    g->resource = resource;
+    g->array = a.get();
+    s.arrays.insert(a.release());
+    s.log.write("cuGraphicsD3D11RegisterResource %ux%u dxgi_format=%d flags=0x%x array=%08x thread=%lu", desc.Width,
+                desc.Height, static_cast<int>(desc.Format), flags, g->array->address, GetCurrentThreadId());
+    *out = reinterpret_cast<CUgraphicsResource>(g.get());
+    s.graphics.insert(g.release());
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsUnregisterResource(CUgraphicsResource handle)
+{
+    LOCK;
+    GraphicsResource *g = graphics_of(s, handle);
+    if (!g) return CUDA_ERROR_INVALID_HANDLE;
+    destroy_graphics(s, g); // a mapped resource is dropped without writing it back
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceSetMapFlags_v2(CUgraphicsResource handle, unsigned int flags)
+{
+    if (flags > PXVK_GRAPHICS_MAP_WRITE_DISCARD) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    GraphicsResource *g = graphics_of(s, handle);
+    if (!g) return CUDA_ERROR_INVALID_HANDLE;
+    if (g->mapped) return CUDA_ERROR_ALREADY_MAPPED;
+    g->map_flags = flags;
+    return CUDA_SUCCESS;
+}
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceSetMapFlags(CUgraphicsResource handle, unsigned int flags)
+{
+    return cuGraphicsResourceSetMapFlags_v2(handle, flags);
+}
+
+// Only write-discard: other flags would need the texture's contents read
+// from Direct3D on map, which no traced game asks for.
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsMapResources(unsigned int count, CUgraphicsResource *handles, CUstream)
+{
+    if (count != 0 && !handles) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    for (unsigned i = 0; i < count; ++i) {
+        GraphicsResource *g = graphics_of(s, handles[i]);
+        if (!g) return CUDA_ERROR_INVALID_HANDLE;
+        if (g->mapped) return CUDA_ERROR_ALREADY_MAPPED;
+        if (g->map_flags != PXVK_GRAPHICS_MAP_WRITE_DISCARD) {
+            static bool logged = false;
+            if (!logged) s.log.write("cuGraphicsMapResources: map flags %u unsupported (only write-discard)", g->map_flags);
+            logged = true;
+            return CUDA_ERROR_NOT_SUPPORTED;
+        }
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        GraphicsResource *g = graphics_of(s, handles[i]);
+        g->mapped = true;
+        g->array->written.clear();
+    }
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsSubResourceGetMappedArray(CUarray *out, CUgraphicsResource handle,
+                                                                     unsigned int index, unsigned int level)
+{
+    if (!out) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    GraphicsResource *g = graphics_of(s, handle);
+    if (!g) return CUDA_ERROR_INVALID_HANDLE;
+    if (!g->mapped) return CUDA_ERROR_NOT_MAPPED;
+    if (index != 0 || level != 0) return CUDA_ERROR_INVALID_VALUE;
+    *out = reinterpret_cast<CUarray>(g->array);
+    return CUDA_SUCCESS;
+}
+
+// Takes Direct3D's multithread lock, if the device has one, for as long as it
+// lives. Native Direct3D 11 offers it on the context (ID3D11Multithread),
+// older code and DXVK also on the device (ID3D10Multithread).
+namespace {
+class D3DLock {
+public:
+    explicit D3DLock(ID3D11DeviceContext *context)
+    {
+        if (SUCCEEDED(context->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void **>(&lock11_)))) {
+            lock11_->Enter();
+            return;
+        }
+        ID3D11Device *device = nullptr;
+        context->GetDevice(&device);
+        if (device && SUCCEEDED(device->QueryInterface(__uuidof(ID3D10Multithread), reinterpret_cast<void **>(&lock10_))))
+            lock10_->Enter();
+        if (device) device->Release();
+    }
+    ~D3DLock()
+    {
+        if (lock11_) {
+            lock11_->Leave();
+            lock11_->Release();
+        }
+        if (lock10_) {
+            lock10_->Leave();
+            lock10_->Release();
+        }
+    }
+    D3DLock(const D3DLock &) = delete;
+    D3DLock &operator=(const D3DLock &) = delete;
+
+private:
+    ID3D11Multithread *lock11_ = nullptr;
+    ID3D10Multithread *lock10_ = nullptr;
+};
+} // namespace
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsUnmapResources(unsigned int count, CUgraphicsResource *handles, CUstream)
+{
+    if (count != 0 && !handles) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    for (unsigned i = 0; i < count; ++i) {
+        GraphicsResource *g = graphics_of(s, handles[i]);
+        if (!g) return CUDA_ERROR_INVALID_HANDLE;
+        if (!g->mapped) return CUDA_ERROR_NOT_MAPPED;
+    }
+    // Read back what the copies wrote, all resources in one wait. A texture
+    // registered for surface writes may have been written anywhere.
+    std::string error;
+    bool any = false;
+    for (unsigned i = 0; i < count; ++i) {
+        GraphicsResource *g = graphics_of(s, handles[i]);
+        auto &written = g->array->written;
+        if (g->register_flags & PXVK_GRAPHICS_REGISTER_SURFACE_LDST)
+            written.assign(1, {0, g->array->height() * g->array->depth()});
+        // Sorted, and overlapping or touching ranges joined.
+        std::sort(written.begin(), written.end());
+        std::size_t kept = 0;
+        for (const auto &range : written) {
+            if (kept != 0 && range.first <= written[kept - 1].second)
+                written[kept - 1].second = std::max(written[kept - 1].second, range.second);
+            else
+                written[kept++] = range;
+        }
+        written.resize(kept);
+        const std::size_t row = g->array->row_bytes();
+        for (const auto &range : written) {
+            const std::size_t offset = range.first * row;
+            if (!s.device.copy_to_host(g->staging, offset, g->array->address + offset, (range.second - range.first) * row, error))
+                return failure(s, "cuGraphicsUnmapResources", error);
+            any = true;
+        }
+    }
+    if (any) {
+        const CUresult r = synchronize(s);
+        if (r != CUDA_SUCCESS) return r;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        GraphicsResource *g = graphics_of(s, handles[i]);
+        const Array &a = *g->array;
+        g->mapped = false;
+        if (a.written.empty()) continue;
+        const D3DLock lock(g->context);
+        for (const auto &range : a.written) {
+            const D3D11_BOX box = {0, static_cast<UINT>(range.first), 0, static_cast<UINT>(a.desc.width),
+                                   static_cast<UINT>(range.second), 1};
+            g->context->UpdateSubresource(g->resource, 0, &box, g->staging_mapped + range.first * a.row_bytes(),
+                                          static_cast<UINT>(a.row_bytes()), 0);
+            s.d3d_upload_bytes += (range.second - range.first) * a.row_bytes();
+        }
+        ++s.d3d_uploads;
+    }
+    return CUDA_SUCCESS;
+}
 
 // ============================================================================
 // Functions and launches

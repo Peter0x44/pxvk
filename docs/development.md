@@ -19,7 +19,7 @@ cmake --build build/x86
 ```
 
 The runtime and developer tools also build for 64-bit games, with the same
-w64devkit. Batman: Arkham Knight's paper debris runs on it
+w64devkit. Batman: Arkham Knight's paper debris and smoke run on it
 ([`64-bit.md`](64-bit.md)):
 
 ```powershell

@@ -388,12 +388,6 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsD3D10RegisterResource(std::uint32_t,
     return CUDA_ERROR_NOT_SUPPORTED;
 }
 // 12 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsD3D11RegisterResource(std::uint32_t, std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuGraphicsD3D11RegisterResource");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
-// 12 bytes of arguments
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsD3D9RegisterResource(std::uint32_t, std::uint32_t, std::uint32_t)
 {
     pxvk_log_unsupported("cuGraphicsD3D9RegisterResource");
@@ -411,12 +405,6 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsGLRegisterImage(std::uint32_t, std::
     pxvk_log_unsupported("cuGraphicsGLRegisterImage");
     return CUDA_ERROR_NOT_SUPPORTED;
 }
-// 12 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsMapResources(std::uint32_t, std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuGraphicsMapResources");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
 // 8 bytes of arguments
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceGetMappedMipmappedArray(std::uint32_t, std::uint32_t)
 {
@@ -427,36 +415,6 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceGetMappedMipmappedArray(std:
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceGetMappedPointer_v2(std::uint32_t, std::uint32_t, std::uint32_t)
 {
     pxvk_log_unsupported("cuGraphicsResourceGetMappedPointer_v2");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
-// 8 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceSetMapFlags(std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuGraphicsResourceSetMapFlags");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
-// 8 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceSetMapFlags_v2(std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuGraphicsResourceSetMapFlags_v2");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
-// 16 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsSubResourceGetMappedArray(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuGraphicsSubResourceGetMappedArray");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
-// 12 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsUnmapResources(std::uint32_t, std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuGraphicsUnmapResources");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
-// 4 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsUnregisterResource(std::uint32_t)
-{
-    pxvk_log_unsupported("cuGraphicsUnregisterResource");
     return CUDA_ERROR_NOT_SUPPORTED;
 }
 // 4 bytes of arguments

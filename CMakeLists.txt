@@ -127,6 +127,7 @@ if(WIN32)
 
     # A CUDA application that tests nvcuda.dll through NVIDIA's CUDA runtime.
     add_executable(pxvk-cudatest tools/cudatest/main.cpp)
+    target_link_libraries(pxvk-cudatest PRIVATE d3d11 dxgi)
     if(NOT MSVC)
         target_link_options(pxvk-cudatest PRIVATE -static)
     endif()

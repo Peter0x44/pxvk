@@ -18,6 +18,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <d3d11.h>
+#include <dxgi.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -342,6 +345,138 @@ void array_round(void *out)
 }
 #endif
 
+// Calls nvcuda.dll and writes the return code down.
+template <class... A>
+int driver_code(const char *name, A... arguments)
+{
+    const int result = driver_call(name, arguments...);
+    std::fprintf(g_out, "%s -> %d\n", name, result);
+    std::fflush(g_out);
+    return result;
+}
+
+// CUDA_MEMCPY2D of the driver API.
+struct DriverCopy2D {
+    std::size_t source_x, source_y;
+    int source_type;
+    const void *source_host;
+    std::uintptr_t source_device; // CUdeviceptr: the width of a pointer
+    void *source_array;
+    std::size_t source_pitch;
+    std::size_t destination_x, destination_y;
+    int destination_type;
+    void *destination_host;
+    std::uintptr_t destination_device;
+    void *destination_array;
+    std::size_t destination_pitch;
+    std::size_t width_bytes, height;
+};
+constexpr int kDriverDevice = 2, kDriverArray = 3;
+constexpr unsigned kMapWriteDiscard = 2;
+
+// Direct3D 11 interop as Batman: Arkham Knight's smoke uses it, through the
+// driver API as APEX calls it: an RGBA32F texture is registered, mapped
+// write-discard, filled with 2D copies from device memory and unmapped, in two
+// frames, and read back through Direct3D. The texture's other rows must keep
+// what Direct3D put there.
+void d3d11_round()
+{
+    std::fprintf(g_out, "-- Direct3D 11 interop\n");
+    // The first adapter the driver can share with; natively an NVIDIA one.
+    IDXGIFactory1 *factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory)))) return fail("CreateDXGIFactory1");
+    IDXGIAdapter1 *adapter = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) == S_OK; ++i) {
+        int device = -1;
+        if (driver_call("cuD3D11GetDevice", &device, static_cast<IDXGIAdapter *>(adapter)) == 0) break;
+        adapter->Release();
+        adapter = nullptr;
+    }
+    factory->Release();
+    if (adapter == nullptr) return fail("no adapter cuD3D11GetDevice accepts");
+    ID3D11Device *device = nullptr;
+    ID3D11DeviceContext *context = nullptr;
+    const HRESULT created = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                              D3D11_SDK_VERSION, &device, nullptr, &context);
+    adapter->Release();
+    if (FAILED(created)) return fail("D3D11CreateDevice");
+
+    constexpr UINT kWidth = 64, kHeight = 16, kRowFloats = kWidth * 4;
+    std::vector<float> texels(kRowFloats * kHeight);
+    for (std::size_t i = 0; i < texels.size(); ++i) texels[i] = static_cast<float>(i) * 0.25f;
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = kWidth;
+    desc.Height = kHeight;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; // as the game's
+    const D3D11_SUBRESOURCE_DATA initial = {texels.data(), kRowFloats * 4, 0};
+    ID3D11Texture2D *texture = nullptr, *readable = nullptr;
+    device->CreateTexture2D(&desc, &initial, &texture);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    device->CreateTexture2D(&desc, nullptr, &readable);
+    void *source = nullptr;
+    call("cudaMalloc", &source, std::size_t{kRowFloats * 4 * kHeight});
+    if (texture == nullptr || readable == nullptr || source == nullptr) return fail("interop resources");
+
+    void *resource = nullptr, *array = nullptr;
+    if (driver_code("cuGraphicsD3D11RegisterResource", &resource, static_cast<ID3D11Resource *>(texture), 0u) != 0)
+        return fail("cuGraphicsD3D11RegisterResource");
+    driver_code("cuGraphicsUnmapResources", 1u, &resource, static_cast<void *>(nullptr)); // not mapped
+    driver_code("cuGraphicsSubResourceGetMappedArray", &array, resource, 0u, 0u);       // not mapped
+    // Two frames, each writing other rows of the texture.
+    const struct {
+        std::size_t first, count;
+    } frames[2][2] = {{{3, 5}, {10, 2}}, {{0, 1}, {14, 2}}};
+    for (int frame = 0; frame < 2; ++frame) {
+        std::vector<float> rows(kRowFloats * kHeight);
+        for (std::size_t i = 0; i < rows.size(); ++i) rows[i] = -static_cast<float>(i + frame * 10000) * 0.5f;
+        call("cudaMemcpy", source, static_cast<const void *>(rows.data()), rows.size() * 4, kToDevice);
+        driver_code("cuGraphicsResourceSetMapFlags_v2", resource, kMapWriteDiscard);
+        driver_code("cuGraphicsMapResources", 1u, &resource, static_cast<void *>(nullptr));
+        driver_code("cuGraphicsMapResources", 1u, &resource, static_cast<void *>(nullptr)); // already mapped
+        driver_code("cuGraphicsResourceSetMapFlags_v2", resource, kMapWriteDiscard);       // while mapped
+        driver_code("cuGraphicsSubResourceGetMappedArray", &array, resource, 0u, 0u);
+        for (const auto &f : frames[frame]) {
+            DriverCopy2D copy = {};
+            copy.source_type = kDriverDevice;
+            copy.source_device = reinterpret_cast<std::uintptr_t>(source) + f.first * kRowFloats * 4;
+            copy.source_pitch = kRowFloats * 4;
+            copy.destination_type = kDriverArray;
+            copy.destination_array = array;
+            copy.destination_y = f.first;
+            copy.width_bytes = kRowFloats * 4;
+            copy.height = f.count;
+            driver_code("cuMemcpy2DAsync_v2", &copy, static_cast<void *>(nullptr));
+            for (std::size_t i = f.first * kRowFloats; i < (f.first + f.count) * kRowFloats; ++i) texels[i] = rows[i];
+        }
+        driver_code("cuGraphicsUnmapResources", 1u, &resource, static_cast<void *>(nullptr));
+        context->CopyResource(readable, texture);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(context->Map(readable, 0, D3D11_MAP_READ, 0, &mapped))) return fail("ID3D11DeviceContext::Map");
+        unsigned written = 0, kept = 0;
+        for (UINT y = 0; y < kHeight; ++y) {
+            const float *row = reinterpret_cast<const float *>(static_cast<const char *>(mapped.pData) + y * mapped.RowPitch);
+            const bool copied = std::memcmp(row, &texels[y * kRowFloats], kRowFloats * 4) == 0;
+            bool target = false;
+            for (const auto &f : frames[frame]) target = target || (y >= f.first && y < f.first + f.count);
+            (target ? written : kept) += copied;
+        }
+        context->Unmap(readable, 0);
+        std::fprintf(g_out, "frame %d: %u rows written, %u kept, of %u\n", frame, written, kept, kHeight);
+        if (written + kept != kHeight) fail("texture contents");
+    }
+    driver_code("cuGraphicsUnregisterResource", resource);
+    call("cudaFree", source);
+    readable->Release();
+    texture->Release();
+    context->Release();
+    device->Release();
+}
+
 // Allocates, uploads, launches, checks and frees, as a frame of a game would.
 void round(const char *title)
 {
@@ -543,6 +678,7 @@ int main(int argc, char **argv)
     call("cudaSetDevice", 0);
     current_context("after cudaSetDevice");
     round("first thread");
+    d3d11_round();
     current_context("after the first use");
     in_thread(second_thread);
     in_thread(own_contexts);

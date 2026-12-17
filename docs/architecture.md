@@ -494,10 +494,11 @@ behaves like a mobile driver: a 128 MiB storage range and 8-lane subgroups.
 - 64-thread `UberSolver` launches (SampleCloth scenes 5 and 9) still pay
   30-80% of their GPU time for `.ftz` emulation on NVIDIA; frame rates are
   above native regardless.
-- Streams and events are serialized on one queue; no host-mapped memory
-  or graphics interop (of the games traced, only Arkham Knight's smoke uses
-  interop). CUDA arrays are point-sampled with a zero border, without filtering,
-  layers or mipmaps. `cuD3D11GetDevice` names pxvk's device for any adapter, since
+- Streams and events are serialized on one queue; no host-mapped memory.
+  Graphics interop is Direct3D 11 2D textures only, written by CUDA copies
+  and passed to Direct3D through host memory on unmap (of the games traced,
+  only Arkham Knight's smoke uses interop). CUDA arrays are point-sampled with a zero border, without filtering,
+  layers or mipmaps. `cuD3D11GetDevice` still names pxvk's device for any adapter, since
   PhysX 3 has no GPU PhysX otherwise ([`64-bit.md`](64-bit.md)). The device
   reports `CAN_MAP_HOST_MEMORY` as 0, so PhysX 3 GPU (Batman: Arkham
   Origins) copies with `cuMemcpy*Async` instead of having its

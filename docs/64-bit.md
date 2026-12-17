@@ -17,7 +17,7 @@ at a time: the paper debris first, then the smoke.
 | 64-bit `nvcuda.dll`, NVAPI replacement and `pxvk-launch` | built, and tested outside the game with its CUDA runtime |
 | Paper debris in the game | runs through the benchmark on an RTX 5070 Laptop and its Intel iGPU; looked right by eye on NVIDIA; on AMD, replays pass but the game has not been tried |
 | 3D textures and surfaces (smoke) | done; all 68 kernels of the smoke match native in replays on NVIDIA, Intel and AMD, apart from three whose order or race native does not fix either and two copies of host memory |
-| Direct3D 11 sharing (smoke) | not started, last |
+| Direct3D 11 sharing (smoke) | done, through host memory; the smoke runs through the benchmark on an RTX 5070 Laptop (179 fps, native 186). One run of six lost the Vulkan device, not reproduced since |
 
 Arkham Knight is the first 64-bit game to run on pxvk (December 2026).
 
@@ -112,7 +112,12 @@ to be must be measured against that.
 - Direct3D 11 sharing is one-way. The game registers RGBA32F 2D textures
   (256x118, 256x254, 512x196; 1.5 MB at most), maps them write-discard, and
   APEX fills them with `cuMemcpy2DAsync` from device memory. No call reads them
-  back, so a copy through host memory should do.
+  back, so a copy through host memory should do. A later trace (December 15,
+  2026, smoke only) shows how often: 45 textures registered over the
+  benchmark, about 21,000 maps, one a frame of 6 textures (sometimes 9), each
+  map followed by copies of 2 to 94 rows of 4 KB into some of them (290 KB on
+  average in the logged ones), then the unmap. The mapped arrays are only
+  ever copy targets: no texture or surface object is made on them.
 
 **Both.** The only failed calls were three `cuMemFree` of garbage addresses
 while shutting down. They return an error natively and must stay harmless.
@@ -245,7 +250,22 @@ and its upper half always zero. What Arkham Knight needs beyond 32-bit PhysX:
   GPU the game renders with, and has no GPU PhysX if this call fails. It skips
   the call, and interop, if `PhysXDevice64.dll` reports a dedicated PhysX GPU
   or SLI. pxvk's only device is the answer for every adapter, so PhysX 3
-  believes it can share. The sharing itself is not implemented yet.
+  believes it can share. That stays: sharing goes through host memory, so it
+  works whichever GPU renders.
+- **Direct3D 11 sharing**, one-way, as the smoke uses it.
+  `cuGraphicsD3D11RegisterResource` takes a 2D texture with one mip level,
+  one layer and one sample, in a 32-bit float, half float or 32-bit integer
+  format of one, two or four components, and makes it an array of the same
+  shape in the heap. Anything else, and a map other than write-discard,
+  returns `CUDA_ERROR_NOT_SUPPORTED` with a log line. While mapped, the
+  runtime notes which rows copies write into the array; on unmap it reads
+  those rows back to host memory, waits for the GPU once, and writes them to
+  the texture with `UpdateSubresource` in the game's immediate context,
+  inside Direct3D's multithread lock. The texture's old contents are never
+  read back, so rows no copy wrote keep them, as on native. Map and unmap
+  errors (mapping twice, unmapping or asking for the array when not mapped)
+  return native's codes. The log's `stats` line counts the uploads
+  (`d3d11=uploads/KiB`).
 - **`cuTexObjectCreate`/`Destroy`** on linear memory with 32-bit elements.
   Other resource types return `CUDA_ERROR_NOT_SUPPORTED` and are logged.
 - **Every entry point the DLLs look up must exist**, or they give up on the
@@ -381,6 +401,32 @@ CUDA arrays, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 - `pxvk-cudatest` copies into a 3D array, samples it, changes it through a
   surface object and copies it back, with the game's `cudart64_55.dll`: the same
   codes and results as native.
+- `pxvk-cudatest` also registers a Direct3D 11 texture, maps it twice as the
+  game does, copies rows into it and reads it back through Direct3D, with
+  the error cases on the way: the same codes, and the same rows written and
+  kept, as native, with pxvk on the RTX 5070 and on the Intel iGPU.
+
+The smoke in the game, on December 16, 2026, on the RTX 5070 Laptop: only
+the smoke on, V-sync off, `MaxFPS=1000`, 1280×800 in a window, plugged in,
+native and pxvk back to back, without the tracer:
+
+- The smoke renders, as natively: steam from the pipes and vents at the
+  same points of the benchmark, by eye.
+- The game registers its 45 textures (256x118 and 256x254, RGBA32F) on its
+  render thread, as natively. In one benchmark pxvk made about 60,000
+  uploads, 480 KB each on average.
+- The benchmark averaged 186 fps natively, and 179 and 178 on pxvk (the
+  second with both shader caches empty), so pxvk is about 4% slower, 0.2 ms
+  a frame. That includes the 10% slower smoke kernels and the wait for the
+  GPU on every unmap, so the sharing costs less than one 0.35 ms submit delay
+  a frame. With `PXVK_API_LOG` it was 162 and 164.
+- The first run lost the Vulkan device on the first frame of the larger grid,
+  just after the first `TurbulenceFS_dynamicGridApplyForcesKernel` launch: a
+  fence wait of 6 s ended in `VK_ERROR_DEVICE_LOST`, and the NVIDIA driver
+  logged an error (event 153). The game went on to the end of the benchmark.
+  It was the run that compiled pxvk's shaders for the first time. Five more
+  runs, one with both shader caches empty and one with `PXVK_SYNC=1`, did not
+  repeat it. The cause is not known.
 
 The compiler, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 
@@ -435,7 +481,8 @@ over many launches, and everything the runtime does, only show in the game.
 5. The paper debris in the game, on NVIDIA and then Intel and AMD.
 6. The smoke: 3D arrays and surfaces in the compiler and runtime (done), then
    its launches captured natively and compared in `pxvk-replay` (done).
-7. Direct3D 11 sharing, which only the smoke uses, last.
+7. Direct3D 11 sharing, which only the smoke uses, last. Done, through host
+   memory; `cuD3D11GetDevice` keeps answering for every adapter.
 
 ## Tracing a 64-bit game
 
