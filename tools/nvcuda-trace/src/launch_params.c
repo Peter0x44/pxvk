@@ -88,6 +88,10 @@ pxvk_launch_params_status pxvk_parse_launch_extra(
                 !read_memory(read_context, size_pointer, &buffer_size, sizeof(buffer_size))) {
                 return PXVK_LAUNCH_PARAMS_UNREADABLE;
             }
+            /* 64-bit APEX and PhysX 3 write an unsigned int where the size_t
+             * belongs, and leave the upper half undefined. The driver accepts
+             * that. */
+            buffer_size &= 0xffffffffu;
             have_size = true;
         } else {
             return PXVK_LAUNCH_PARAMS_MALFORMED;

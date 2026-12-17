@@ -477,6 +477,27 @@ static int capture_dtoh(void *destination, uint64_t source, size_t bytes)
     return fn != NULL ? (int)fn(destination, (CUdeviceptr)source, bytes) : -1;
 }
 
+static int capture_copy_array(void *array, const capture_array *shape, void *host, bool to_array)
+{
+    typedef CUresult(CUDAAPI *function_type)(const CUDA_MEMCPY3D *);
+    function_type fn = (function_type)resolve_symbol("cuMemcpy3D_v2");
+    CUDA_MEMCPY3D copy;
+    memset(&copy, 0, sizeof(copy));
+    copy.srcMemoryType = to_array ? CU_MEMORYTYPE_HOST : CU_MEMORYTYPE_ARRAY;
+    copy.dstMemoryType = to_array ? CU_MEMORYTYPE_ARRAY : CU_MEMORYTYPE_HOST;
+    if (to_array) {
+        copy.srcHost = host;
+        copy.dstArray = (CUarray)array;
+    } else {
+        copy.srcArray = (CUarray)array;
+        copy.dstHost = host;
+    }
+    copy.srcPitch = copy.dstPitch = copy.WidthInBytes = shape->row_bytes;
+    copy.srcHeight = copy.dstHeight = copy.Height = shape->height ? shape->height : 1;
+    copy.Depth = shape->depth ? shape->depth : 1;
+    return fn != NULL ? (int)fn(&copy) : -1;
+}
+
 static int capture_htod(uint64_t destination, const void *source, size_t bytes)
 {
     typedef CUresult(CUDAAPI *function_type)(CUdeviceptr, const void *, size_t);
@@ -505,7 +526,7 @@ static BOOL CALLBACK initialize_once(PINIT_ONCE once, PVOID parameter, PVOID *co
         return TRUE;
     }
     g_initialized = true;
-    capture_initialize(g_output_directory, capture_sync, capture_dtoh, capture_htod);
+    capture_initialize(g_output_directory, capture_sync, capture_dtoh, capture_htod, capture_copy_array);
     patched_modules = install_get_proc_address_hooks();
     trace_log("trace_start pid=%lu pointer_bits=%u getproc_hooks=%u",
               (unsigned long)GetCurrentProcessId(),
@@ -1071,6 +1092,34 @@ static void timing_end(CUevent events[2], const char *name)
     LeaveCriticalSection(&g_lock);
 }
 
+/* Packs the kernelParams form of cuLaunchKernel, one pointer per parameter,
+ * into a buffer as the extra form has it. Only newer drivers tell where each
+ * parameter goes (cuFuncGetParamInfo). Returns NULL without one. */
+static void *pack_kernel_parameters(CUfunction function, void **kernel_parameters, size_t *size)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUfunction, size_t, size_t *, size_t *);
+    FARPROC symbol = resolve_symbol("cuFuncGetParamInfo");
+    function_type parameter_info = NULL;
+    unsigned char *buffer;
+    size_t index, offset, bytes;
+
+    *size = 0;
+    memcpy(&parameter_info, &symbol, sizeof(parameter_info));
+    if (parameter_info == NULL || (buffer = calloc(1, PXVK_MAX_LAUNCH_PARAMETER_BYTES)) == NULL) return NULL;
+    for (index = 0; parameter_info(function, index, &offset, &bytes) == CUDA_SUCCESS; ++index) {
+        void *value;
+        if (offset > PXVK_MAX_LAUNCH_PARAMETER_BYTES || bytes > PXVK_MAX_LAUNCH_PARAMETER_BYTES - offset ||
+            !read_current_process(NULL, &kernel_parameters[index], &value, sizeof(value)) ||
+            !read_current_process(NULL, value, buffer + offset, bytes)) {
+            free(buffer);
+            *size = 0;
+            return NULL;
+        }
+        if (offset + bytes > *size) *size = offset + bytes;
+    }
+    return buffer;
+}
+
 /* A launch to repeat for PXVK_CAPTURE_RERUNS. */
 typedef struct kernel_launch {
     CUresult(CUDAAPI *launch)(CUfunction, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int,
@@ -1142,6 +1191,13 @@ PXVK_EXPORT CUresult CUDAAPI cuLaunchKernel(
                 if (read_current_process(NULL, launch.buffer, parameter_copy, launch.size)) {
                     buffer = parameter_copy;
                     buffer_size = launch.size;
+                }
+            } else if (extra == NULL && kernel_parameters != NULL) {
+                parameter_copy = pack_kernel_parameters(function, kernel_parameters, &buffer_size);
+                if (parameter_copy != NULL) {
+                    buffer = parameter_copy;
+                    parameter_size = buffer_size;
+                    snprintf(capture_status, sizeof(capture_status), "kernel_params");
                 }
             }
             capture_token = capture_launch_begin(function, grid, block, shared_memory_bytes, buffer, buffer_size);
@@ -1853,6 +1909,27 @@ static const char *describe_array(CUarray array, char *text, size_t size)
     return text;
 }
 
+static void note_array(CUarray array)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUDA_ARRAY3D_DESCRIPTOR *, CUarray);
+    function_type get = (function_type)resolve_symbol("cuArray3DGetDescriptor_v2");
+    CUDA_ARRAY3D_DESCRIPTOR d;
+    capture_array shape;
+    size_t component;
+    memset(&d, 0, sizeof(d));
+    if (array == NULL || get == NULL || get(&d, array) != CUDA_SUCCESS) return;
+    component = d.Format == CU_AD_FORMAT_UNSIGNED_INT8 || d.Format == CU_AD_FORMAT_SIGNED_INT8 ? 1
+                : d.Format == CU_AD_FORMAT_UNSIGNED_INT32 || d.Format == CU_AD_FORMAT_SIGNED_INT32 ||
+                        d.Format == CU_AD_FORMAT_FLOAT ? 4 : 2;
+    shape.width = d.Width;
+    shape.height = d.Height;
+    shape.depth = d.Depth;
+    shape.format = (int)d.Format;
+    shape.channels = (int)d.NumChannels;
+    shape.row_bytes = d.Width * d.NumChannels * component;
+    capture_note_array(array, &shape);
+}
+
 #define DEFINE_INTEROP_CTX_CREATE(name)                                                   \
     PXVK_EXPORT CUresult CUDAAPI name(CUcontext *context, CUdevice *device,               \
                                       unsigned int flags, void *graphics_device)          \
@@ -2148,7 +2225,6 @@ DEFINE_FORWARDER_3(cuStreamWaitEvent, CUstream, stream, CUevent, event, unsigned
 DEFINE_FORWARDER_2(cuCtxGetStreamPriorityRange, int *, least, int *, greatest)
 DEFINE_FORWARDER_2(cuMemAllocHost_v2, void **, pointer, size_t, bytes)
 DEFINE_FORWARDER_2(cuMemGetInfo_v2, size_t *, free_bytes, size_t *, total_bytes)
-DEFINE_FORWARDER_1(cuSurfObjectDestroy, CUsurfObject, object)
 DEFINE_FORWARDER_3(cuFuncGetAttribute, int *, value, CUfunction_attribute, attribute, CUfunction, function)
 DEFINE_FORWARDER_3(cuMemsetD32_v2, CUdeviceptr, destination, unsigned int, value, size_t, count)
 
@@ -2175,6 +2251,7 @@ PXVK_EXPORT CUresult CUDAAPI cuArray3DCreate_v2(CUarray *array, const CUDA_ARRAY
         char text[ARRAY_TEXT];
         CUresult r = real_function(array, descriptor);
         CUarray created = (r == CUDA_SUCCESS && array) ? *array : NULL;
+        note_array(created);
         trace_log("array cuArray3DCreate_v2 array=%p result=%d %s", (void *)created, (int)r,
                   describe_array(created, text, sizeof(text)));
         return r;
@@ -2189,6 +2266,7 @@ PXVK_EXPORT CUresult CUDAAPI cuArrayCreate_v2(CUarray *array, const CUDA_ARRAY_D
         char text[ARRAY_TEXT];
         CUresult r = real_function(array, descriptor);
         CUarray created = (r == CUDA_SUCCESS && array) ? *array : NULL;
+        note_array(created);
         trace_log("array cuArrayCreate_v2 array=%p result=%d %s", (void *)created, (int)r,
                   describe_array(created, text, sizeof(text)));
         return r;
@@ -2201,6 +2279,7 @@ PXVK_EXPORT CUresult CUDAAPI cuArrayDestroy(CUarray array)
     RESOLVE_OR_RETURN(function_type, real_function, "cuArrayDestroy");
     {
         CUresult r = real_function(array);
+        if (r == CUDA_SUCCESS) capture_note_array_destroy(array);
         trace_log("array cuArrayDestroy array=%p result=%d", (void *)array, (int)r);
         return r;
     }
@@ -2242,6 +2321,8 @@ PXVK_EXPORT CUresult CUDAAPI cuTexObjectCreate(CUtexObject *object, const CUDA_R
         if (r == CUDA_SUCCESS && resource->resType == CU_RESOURCE_TYPE_LINEAR)
             capture_note_texobj(*object, resource->res.linear.devPtr, resource->res.linear.sizeInBytes,
                                 (int)resource->res.linear.format, (int)resource->res.linear.numChannels);
+        if (r == CUDA_SUCCESS && resource->resType == CU_RESOURCE_TYPE_ARRAY)
+            capture_note_texobj_array(*object, resource->res.array.hArray);
         describe_resource(resource, source, sizeof(source));
         snprintf(text, sizeof(text), "cuTexObjectCreate %s address=%d,%d,%d filter=%d flags=0x%x view=%d result=%d", source,
                  texture ? (int)texture->addressMode[0] : -1, texture ? (int)texture->addressMode[1] : -1,
@@ -2272,9 +2353,22 @@ PXVK_EXPORT CUresult CUDAAPI cuSurfObjectCreate(CUsurfObject *object, const CUDA
         char source[256], text[320];
         LONG n;
         CUresult r = real_function(object, resource);
+        if (r == CUDA_SUCCESS && resource->resType == CU_RESOURCE_TYPE_ARRAY)
+            capture_note_surfobj(*object, resource->res.array.hArray);
         describe_resource(resource, source, sizeof(source));
         snprintf(text, sizeof(text), "cuSurfObjectCreate %s result=%d", source, (int)r);
         if (configuration_should_log(text, &g_surface_objects, &n)) trace_log("array n=%ld %s", (long)n, text);
+        return r;
+    }
+}
+
+PXVK_EXPORT CUresult CUDAAPI cuSurfObjectDestroy(CUsurfObject object)
+{
+    typedef CUresult(CUDAAPI *function_type)(CUsurfObject);
+    RESOLVE_OR_RETURN(function_type, real_function, "cuSurfObjectDestroy");
+    {
+        CUresult r = real_function(object);
+        if (r == CUDA_SUCCESS) capture_note_surfobj_destroy(object);
         return r;
     }
 }
@@ -2297,6 +2391,7 @@ PXVK_EXPORT CUresult CUDAAPI cuTexRefSetArray(CUtexref texture, CUarray array, u
         address_fn get_address = (address_fn)resolve_symbol("cuTexRefGetAddressMode");
         flags_fn get_flags = (flags_fn)resolve_symbol("cuTexRefGetFlags");
         CUresult r = real_function(texture, array, flags);
+        if (r == CUDA_SUCCESS) capture_note_texref_array(texture, array);
         if (get_filter) get_filter(&filter, texture);
         for (int i = 0; get_address && i < 3; ++i) get_address(&address[i], texture, i);
         if (get_flags) get_flags(&state, texture);

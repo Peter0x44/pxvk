@@ -5,6 +5,7 @@
  * PXVK_CAPTURE_COUNT launches, default 4, of each matching kernel), each
  * selected cuLaunchKernel is bracketed by full snapshots of every live device
  * allocation and module global. PXVK_CAPTURE_KERNEL=* takes every kernel.
+ * With both, the count starts again in each launch range.
  *
  * With PXVK_CAPTURE_KEY=<F1..F24>, PXVK_CAPTURE_KERNEL captures nothing until
  * that key is pressed, and each press starts the counts again: the next
@@ -12,13 +13,14 @@
  *
  * PXVK_CAPTURE_RERUNS=n then repeats the launch n times from the same memory,
  * and writes the pages that differ from .after as .after2, .after3, ... There
- * the native result depends on thread timing. Memory is restored, but
- * not CUDA arrays.
+ * the native result depends on thread timing. Memory and CUDA arrays are
+ * restored in between.
  *
  * A capture is three files:
  *
  *   capture_NNNNNN.txt     metadata (kernel, fatbin, launch shape, params,
- *                          module globals, texture bindings and objects)
+ *                          module globals, CUDA arrays, texture bindings,
+ *                          texture and surface objects)
  *   capture_NNNNNN.before  sparse memory image before the launch
  *   capture_NNNNNN.after   sparse memory image after the launch
  *
@@ -27,6 +29,13 @@
  * write {u64 address, u64 bytes, data} records instead, with 16-digit
  * addresses in the metadata, marked by a first line "pointer_bits 64".
  * .after2 and later hold the 4 KiB pages that differ from .after, zero or not.
+ *
+ * A CUDA array has no address, so each gets a made-up one, above any real
+ * address, under which its rows appear in the images without padding:
+ * "array <address> <width> <height> <depth> <format> <channels>". A texture
+ * reference or object whose address is such an address is on that array, as is
+ * the surface object in "surfobj <handle> <address>". 32-bit processes have no
+ * room for such addresses, and their arrays are not captured.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -54,7 +63,11 @@ typedef struct record {
     int format, components;
     unsigned int ordinal;
     char name[512];
+    capture_array array; /* g_arrays */
 } record;
+
+/* Made-up addresses of arrays: 4 GiB apart, above every user-mode address. */
+#define CAPTURE_ARRAY_BASE 0xA000000000000000ull
 
 static CRITICAL_SECTION g_capture_lock;
 static bool g_capture_enabled;
@@ -112,6 +125,8 @@ static bool take_kernel_launch(const char *name)
 }
 
 static record *g_modules, *g_functions, *g_allocations, *g_globals, *g_texrefs, *g_texobjs;
+static record *g_arrays, *g_surfobjs;
+static capture_array_fn g_copy_array;
 static wchar_t g_directory[1024];
 static capture_sync_fn g_sync;
 static capture_dtoh_fn g_dtoh;
@@ -120,6 +135,7 @@ static capture_htod_fn g_htod;
 /* The memory before a launch, to repeat it from. */
 typedef struct image {
     struct image *next;
+    record source; /* a copy */
     uint64_t base, size;
     unsigned char data[];
 } image;
@@ -156,7 +172,8 @@ static void remove_key(record **list, uint64_t key)
     }
 }
 
-void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_dtoh_fn dtoh, capture_htod_fn htod)
+void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_dtoh_fn dtoh, capture_htod_fn htod,
+                        capture_array_fn copy_array)
 {
     static char spec[CAPTURE_SPEC_BYTES];
     DWORD length;
@@ -165,6 +182,7 @@ void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_
     g_sync = sync;
     g_dtoh = dtoh;
     g_htod = htod;
+    g_copy_array = copy_array;
     length = GetEnvironmentVariableA("PXVK_CAPTURE_RERUNS", spec, sizeof(spec));
     if (length != 0 && length < sizeof(spec)) g_reruns = (unsigned int)strtoul(spec, NULL, 10);
     if (g_reruns > 7) g_reruns = 7; /* .after2 to .after8 */
@@ -296,6 +314,8 @@ void capture_forget_all(void)
     remove_owned(&g_globals, 0, true);
     remove_owned(&g_texrefs, 0, true);
     remove_owned(&g_texobjs, 0, true);
+    remove_owned(&g_surfobjs, 0, true);
+    remove_owned(&g_arrays, 0, true);
     remove_owned(&g_functions, 0, true);
     remove_owned(&g_modules, 0, true);
     remove_owned(&g_allocations, 0, true);
@@ -373,6 +393,65 @@ void capture_note_texobj_destroy(uint64_t object)
     LeaveCriticalSection(&g_capture_lock);
 }
 
+void capture_note_array(void *array, const capture_array *shape)
+{
+    static unsigned int count;
+    record *r;
+    if (sizeof(void *) != 8) return; /* no room for made-up addresses */
+    EnterCriticalSection(&g_capture_lock);
+    remove_key(&g_arrays, (uintptr_t)array);
+    r = upsert(&g_arrays, (uintptr_t)array);
+    if (r != NULL) {
+        r->array = *shape;
+        r->base = CAPTURE_ARRAY_BASE + ((uint64_t)count++ << 32);
+        r->size = (uint64_t)shape->row_bytes * (shape->height ? shape->height : 1) * (shape->depth ? shape->depth : 1);
+        r->format = shape->format;
+        r->components = shape->channels;
+    }
+    LeaveCriticalSection(&g_capture_lock);
+}
+
+void capture_note_array_destroy(void *array)
+{
+    EnterCriticalSection(&g_capture_lock);
+    remove_key(&g_arrays, (uintptr_t)array);
+    LeaveCriticalSection(&g_capture_lock);
+}
+
+/* Makes the reference or object in `list` one on an array. */
+static void note_on_array(record **list, uint64_t key, void *array)
+{
+    record *r, *a;
+    EnterCriticalSection(&g_capture_lock);
+    a = find(g_arrays, (uintptr_t)array);
+    r = upsert(list, key);
+    if (r != NULL) {
+        r->base = a != NULL ? a->base : 0;
+        r->size = a != NULL ? a->size : 0;
+        r->format = a != NULL ? a->format : 0;
+        r->components = a != NULL ? a->components : 0;
+    }
+    LeaveCriticalSection(&g_capture_lock);
+}
+
+void capture_note_texref_array(void *texref, void *array) { note_on_array(&g_texrefs, (uintptr_t)texref, array); }
+void capture_note_texobj_array(uint64_t object, void *array) { note_on_array(&g_texobjs, object, array); }
+void capture_note_surfobj(uint64_t object, void *array) { note_on_array(&g_surfobjs, object, array); }
+
+void capture_note_surfobj_destroy(uint64_t object)
+{
+    EnterCriticalSection(&g_capture_lock);
+    remove_key(&g_surfobjs, object);
+    LeaveCriticalSection(&g_capture_lock);
+}
+
+/* An allocation, module global or array, whose record r is. */
+static int read_memory(const record *r, void *destination)
+{
+    if (r->array.width != 0) return g_copy_array((void *)(uintptr_t)r->key, &r->array, destination, false);
+    return g_dtoh(destination, r->base, (size_t)r->size);
+}
+
 static FILE *open_file(unsigned int ordinal, const wchar_t *suffix)
 {
     wchar_t path[1200];
@@ -380,9 +459,10 @@ static FILE *open_file(unsigned int ordinal, const wchar_t *suffix)
     return _wfopen(path, L"wb");
 }
 
-static void write_region(FILE *file, uint64_t base, uint64_t size, unsigned char *buffer)
+static void write_region(FILE *file, const record *r, unsigned char *buffer)
 {
-    if (g_dtoh(buffer, base, (size_t)size) != 0) return;
+    const uint64_t base = r->base, size = r->size;
+    if (read_memory(r, buffer) != 0) return;
     /* Emit runs of nonzero pages. */
     for (uint64_t page = 0; page < size;) {
         uint64_t length = size - page < CAPTURE_PAGE ? size - page : CAPTURE_PAGE;
@@ -419,10 +499,13 @@ static void snapshot(unsigned int ordinal, const wchar_t *suffix)
         if (r->size > largest) largest = r->size;
     for (record *r = g_globals; r != NULL; r = r->next)
         if (r->size > largest) largest = r->size;
+    for (record *r = g_arrays; r != NULL; r = r->next)
+        if (r->size > largest) largest = r->size;
     buffer = malloc(largest ? (size_t)largest : 1);
     if (buffer != NULL) {
-        for (record *r = g_allocations; r != NULL; r = r->next) write_region(file, r->base, r->size, buffer);
-        for (record *r = g_globals; r != NULL; r = r->next) write_region(file, r->base, r->size, buffer);
+        for (record *r = g_allocations; r != NULL; r = r->next) write_region(file, r, buffer);
+        for (record *r = g_globals; r != NULL; r = r->next) write_region(file, r, buffer);
+        for (record *r = g_arrays; r != NULL; r = r->next) write_region(file, r, buffer);
         free(buffer);
     }
     fclose(file);
@@ -442,9 +525,10 @@ static void keep_records(record *list, image **kept)
     for (record *r = list; r != NULL; r = r->next) {
         image *i = malloc(sizeof(*i) + (size_t)r->size);
         if (i == NULL) continue;
+        i->source = *r;
         i->base = r->base;
         i->size = r->size;
-        if (g_dtoh(i->data, r->base, (size_t)r->size) != 0) {
+        if (read_memory(r, i->data) != 0) {
             free(i);
             continue;
         }
@@ -457,6 +541,7 @@ static void keep_memory(image **kept)
 {
     keep_records(g_allocations, kept);
     keep_records(g_globals, kept);
+    keep_records(g_arrays, kept);
 }
 
 /* The pages that differ from the kept image. */
@@ -466,7 +551,7 @@ static void snapshot_changes(unsigned int ordinal, const wchar_t *suffix, const 
     if (file == NULL) return;
     for (const image *i = list; i != NULL; i = i->next) {
         unsigned char *now = malloc((size_t)i->size);
-        if (now != NULL && g_dtoh(now, i->base, (size_t)i->size) == 0) {
+        if (now != NULL && read_memory(&i->source, now) == 0) {
             for (uint64_t page = 0; page < i->size; page += CAPTURE_PAGE) {
                 const uint64_t length = i->size - page < CAPTURE_PAGE ? i->size - page : CAPTURE_PAGE;
                 const uintptr_t header[2] = {(uintptr_t)(i->base + page), (uintptr_t)length};
@@ -496,6 +581,14 @@ static bool key_armed(void)
     return g_armed;
 }
 
+/* The launch range that holds this ordinal, or -1. */
+static int launch_range(unsigned int ordinal)
+{
+    for (unsigned int i = 0; i < g_range_count; ++i)
+        if (ordinal >= g_ranges[i][0] && ordinal <= g_ranges[i][1]) return (int)i;
+    return -1;
+}
+
 static bool selected(unsigned int ordinal)
 {
     if (g_frame_count != 0) {
@@ -503,9 +596,7 @@ static bool selected(unsigned int ordinal)
         for (unsigned int i = 0; i < g_frame_count; ++i)
             if (g_frames[i] == frame) return true;
     }
-    for (unsigned int i = 0; i < g_range_count; ++i)
-        if (ordinal >= g_ranges[i][0] && ordinal <= g_ranges[i][1]) return true;
-    return false;
+    return launch_range(ordinal) >= 0;
 }
 
 unsigned int capture_launch_begin(void *function, const unsigned int grid[3], const unsigned int block[3],
@@ -516,10 +607,17 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
     record *fn, *module;
     if (!g_capture_enabled) return 0;
     if (g_kernel_filter[0] != '\0') {
-        /* By name: the first PXVK_CAPTURE_COUNT matching launches, within the
-         * PXVK_CAPTURE_LAUNCHES ranges when those are also given. */
-        if (g_range_count != 0 && !selected(ordinal)) return 0;
+        /* By name: the first PXVK_CAPTURE_COUNT matching launches, in each of
+         * the PXVK_CAPTURE_LAUNCHES ranges when those are also given. */
+        static int last_range = -1;
+        const int range = launch_range(ordinal);
+        if (g_range_count != 0 && range < 0) return 0;
         EnterCriticalSection(&g_capture_lock);
+        if (range != last_range) {
+            last_range = range;
+            g_kernel_count = 0;
+            memset(g_kernel_taken, 0, sizeof(g_kernel_taken));
+        }
         if (g_key != 0 && !key_armed()) {
             LeaveCriticalSection(&g_capture_lock);
             return 0;
@@ -551,6 +649,10 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
             if (fn != NULL && g->owner == fn->owner)
                 fprintf(meta, "global %s " CAPTURE_ADDRESS " %llu\n", g->name, (unsigned long long)g->base,
                         (unsigned long long)g->size);
+        for (record *a = g_arrays; a != NULL; a = a->next)
+            fprintf(meta, "array " CAPTURE_ADDRESS " %llu %llu %llu %d %d\n", (unsigned long long)a->base,
+                    (unsigned long long)a->array.width, (unsigned long long)a->array.height,
+                    (unsigned long long)a->array.depth, a->format, a->components);
         for (record *t = g_texrefs; t != NULL; t = t->next)
             if (fn != NULL && t->owner == fn->owner)
                 fprintf(meta, "texref %s " CAPTURE_ADDRESS " %llu %d %d\n", t->name, (unsigned long long)t->base,
@@ -558,6 +660,8 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
         for (record *t = g_texobjs; t != NULL; t = t->next)
             fprintf(meta, "texobj %016llx " CAPTURE_ADDRESS " %llu %d %d\n", (unsigned long long)t->key,
                     (unsigned long long)t->base, (unsigned long long)t->size, t->format, t->components);
+        for (record *t = g_surfobjs; t != NULL; t = t->next)
+            fprintf(meta, "surfobj %016llx " CAPTURE_ADDRESS "\n", (unsigned long long)t->key, (unsigned long long)t->base);
         for (record *a = g_allocations; a != NULL; a = a->next)
             fprintf(meta, "allocation " CAPTURE_ADDRESS " %llu\n", (unsigned long long)a->base, (unsigned long long)a->size);
         fclose(meta);
@@ -565,6 +669,18 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
     snapshot(ordinal, L"before");
     if (g_reruns != 0) keep_memory(&g_before);
     return ordinal;
+}
+
+/* Puts a kept image back into device memory and CUDA arrays. */
+static bool restore_images(const image *list)
+{
+    bool restored = true;
+    for (const image *b = list; b != NULL; b = b->next)
+        if ((b->source.array.width != 0
+                 ? g_copy_array((void *)(uintptr_t)b->source.key, &b->source.array, (void *)b->data, true)
+                 : g_htod(b->base, b->data, (size_t)b->size)) != 0)
+            restored = false;
+    return restored;
 }
 
 void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, void *context)
@@ -575,9 +691,7 @@ void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, void *
     if (g_reruns != 0) keep_memory(&g_after);
     for (unsigned int i = 0; i < g_reruns; ++i) {
         wchar_t suffix[16];
-        bool restored = true;
-        for (image *b = g_before; b != NULL; b = b->next)
-            if (g_htod(b->base, b->data, (size_t)b->size) != 0) restored = false;
+        const bool restored = restore_images(g_before);
         if (relaunch(context) != 0 || !restored) break;
         g_sync();
         swprintf(suffix, 16, L"after%u", i + 2);

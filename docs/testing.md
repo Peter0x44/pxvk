@@ -120,15 +120,19 @@ build\x86\pxvk-replay.exe --device nvidia test-output\bench\captures\trace\Sampl
   native disagrees with itself, the result depends on thread timing.
   `pxvk-replay` counts those words as `native_varies`, and accepts pxvk's value
   there as `varying` if it equals one of native's or is no further from them
-  than they are from each other. Memory is restored, CUDA arrays are not.
+  than they are from each other.
+- `PXVK_CAPTURE_LAUNCHES` together with `PXVK_CAPTURE_KERNEL`: capture only in
+  these launch ranges (`a-b,c-d`), with a new count in each, to sample several
+  stages of a long run without pressing a key.
 
 The second build traces 64-bit programs; `pxvk-trace.exe` refuses a program
 of the other bitness. Its captures start with `pointer_bits 64` and use
-64-bit addresses and record headers, and list the texture objects. Either
-build of `pxvk-replay` reads them, as long as all allocations lie in one 4 GiB
-window. No capture includes the contents of CUDA arrays. `ctest` in either
-build folder runs the tracer's own tests on the native driver. In the 64-bit
-one, `capture_smoke` leaves captures in `capture-smoke-output` to replay:
+64-bit addresses and record headers, and list the texture and surface objects.
+Either build of `pxvk-replay` reads them, as long as all allocations lie in one
+4 GiB window. They also include the contents of CUDA arrays, which
+`pxvk-replay` does not read yet; 32-bit captures do not. `ctest` in either build
+folder runs the tracer's own tests on the native driver. In the 64-bit one,
+`capture_smoke` leaves captures in `capture-smoke-output` to replay:
 texture objects, order-dependent atomics, and threads that return before a
 barrier. On RTX 50
 cards the 32-bit ones fail with `cuInit failed: 100` unless the test program

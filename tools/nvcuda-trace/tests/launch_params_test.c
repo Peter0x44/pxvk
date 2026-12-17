@@ -54,6 +54,25 @@ static void test_standard_order(void)
     CHECK(result.size == *size);
 }
 
+/* A size stored as an unsigned int, with garbage after it. */
+static void test_size_garbage(void)
+{
+    unsigned char storage[128] = {0};
+    void **extra = (void **)(storage + 80);
+    bounded_memory memory = {storage, storage + sizeof(storage)};
+    pxvk_launch_params result;
+    const unsigned int size[2] = {480, 0xdeadbeefu};
+
+    memcpy(storage + 64, size, sizeof(size));
+    extra[0] = (void *)(uintptr_t)1;
+    extra[1] = storage;
+    extra[2] = (void *)(uintptr_t)2;
+    extra[3] = storage + 64;
+    extra[4] = NULL;
+    CHECK(pxvk_parse_launch_extra(extra, read_bounded, &memory, &result) == PXVK_LAUNCH_PARAMS_OK);
+    CHECK(result.size == 480);
+}
+
 static void test_reversed_order(void)
 {
     unsigned char storage[128] = {0};
@@ -135,6 +154,7 @@ static void test_unreadable_size(void)
 int main(void)
 {
     test_standard_order();
+    test_size_garbage();
     test_reversed_order();
     test_none();
     test_missing_size();

@@ -16,7 +16,7 @@ at a time: the paper debris first, then the smoke.
 | zlib-compressed PTX (FleX) | done |
 | 64-bit `nvcuda.dll`, NVAPI replacement and `pxvk-launch` | built, and tested outside the game with its CUDA runtime |
 | Paper debris in the game | runs through the benchmark on an RTX 5070 Laptop and its Intel iGPU; looked right by eye on NVIDIA; not tried on AMD |
-| 3D textures and surfaces (smoke) | built, and the same as native in tests; the smoke's launches are not compared yet |
+| 3D textures and surfaces (smoke) | built, and the same as native in tests; the smoke's launches are captured but not compared yet |
 | Direct3D 11 sharing (smoke) | not started, last |
 
 Arkham Knight is the first 64-bit game to run on pxvk (December 2026).
@@ -363,7 +363,7 @@ over many launches, and everything the runtime does, only show in the game.
    and what `cudart64_55.dll` asks of the driver. Done.
 5. The paper debris in the game, on NVIDIA and then Intel and AMD.
 6. The smoke: 3D arrays and surfaces in the compiler and runtime (done), then
-   its launches captured natively and compared in `pxvk-replay`.
+   its launches captured natively (done) and compared in `pxvk-replay`.
 7. Direct3D 11 sharing, which only the smoke uses, last.
 
 ## Tracing a 64-bit game
@@ -388,3 +388,15 @@ $env:PXVK_CAPTURE_COUNT = "3"; $env:PXVK_CAPTURE_RERUNS = "3"
 ```
 
 Only FleX's kernel names contain `_Z`.
+
+For the smoke, turn on only that effect and run the benchmark; no key is needed.
+It captures each kernel once in four stages of the run, 16 GB:
+
+```powershell
+$env:PXVK_CAPTURE_KERNEL = "*"; $env:PXVK_CAPTURE_COUNT = "1"; $env:PXVK_CAPTURE_RERUNS = "3"
+$env:PXVK_CAPTURE_LAUNCHES = "1-8000,120000-160000,500000-501000,900000-901000"
+```
+
+With this effect PhysX 3 and APEX launch in both of `cuLaunchKernel`'s forms. Where
+they pass a packed buffer, its size is an unsigned int in place of a `size_t`
+and the upper half is garbage, which the driver accepts.

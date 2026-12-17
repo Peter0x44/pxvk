@@ -1,8 +1,9 @@
 /* Runs APEX Turbulence's kind of GPU work through the tracer on the native
  * driver: a kernel writes a 3D array through a surface object, another reads
- * it through a texture object, and a Direct3D 11 3D texture is shared. Every
- * entry point comes from GetProcAddress on "nvcuda.dll", as PhysX 3 GPU and
- * APEX do it, including one the tracer does not export (cuDeviceGetUuid). */
+ * it through a texture object, with the sampling modes APEX uses, and a
+ * Direct3D 11 3D texture is shared. Every entry point comes from
+ * GetProcAddress on "nvcuda.dll", as PhysX 3 GPU and APEX do it, including
+ * one the tracer does not export (cuDeviceGetUuid). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -142,28 +143,23 @@ int main(void)
     resource.resType = CU_RESOURCE_TYPE_ARRAY;
     resource.res.array.hArray = array;
     memset(&sampling, 0, sizeof(sampling));
-    for (int i = 0; i < 3; ++i) sampling.addressMode[i] = CU_TR_ADDRESS_MODE_CLAMP;
-    sampling.filterMode = CU_TR_FILTER_MODE_LINEAR;
+    for (int i = 0; i < 3; ++i) sampling.addressMode[i] = CU_TR_ADDRESS_MODE_BORDER;
+    sampling.filterMode = CU_TR_FILTER_MODE_POINT;
     CALL("cuSurfObjectCreate", (CUsurfObject *, const CUDA_RESOURCE_DESC *), &surface, &resource);
     CALL("cuTexObjectCreate", (CUtexObject *, const CUDA_RESOURCE_DESC *, const CUDA_TEXTURE_DESC *, const void *),
          &texture, &resource, &sampling, NULL);
     {
-        /* As APEX launches: a packed parameter buffer. */
-        struct {
-            unsigned long long texture;
-            CUdeviceptr output;
-        } parameters = {texture, output};
-        size_t surface_size = sizeof(surface);
-        size_t size = sizeof(parameters.texture) + sizeof(parameters.output);
-        void *fill_extra[] = {CU_LAUNCH_PARAM_BUFFER_POINTER, &surface, CU_LAUNCH_PARAM_BUFFER_SIZE, &surface_size,
+        /* As APEX launches: a packed parameter buffer, its size an unsigned
+         * int with anything after it, and (PhysX 3) a pointer per parameter. */
+        unsigned int surface_size[2] = {sizeof(surface), 0xdeadbeefu};
+        void *fill_extra[] = {CU_LAUNCH_PARAM_BUFFER_POINTER, &surface, CU_LAUNCH_PARAM_BUFFER_SIZE, surface_size,
                               CU_LAUNCH_PARAM_END};
-        void *read_extra[] = {CU_LAUNCH_PARAM_BUFFER_POINTER, &parameters, CU_LAUNCH_PARAM_BUFFER_SIZE, &size,
-                              CU_LAUNCH_PARAM_END};
+        void *read_parameters[] = {&texture, &output};
         typedef unsigned int u;
         CALL("cuLaunchKernel", (CUfunction, u, u, u, u, u, u, u, CUstream, void **, void **), fill, 1, 1, 1, 4, 4, 4,
              0, NULL, NULL, fill_extra);
         CALL("cuLaunchKernel", (CUfunction, u, u, u, u, u, u, u, CUstream, void **, void **), read, 1, 1, 1, 4, 4, 4,
-             0, NULL, NULL, read_extra);
+             0, NULL, read_parameters, NULL);
     }
     CALL("cuMemcpyDtoH_v2", (void *, CUdeviceptr, size_t), values, output, sizeof(values));
     for (int i = 0; i < 64; ++i)
