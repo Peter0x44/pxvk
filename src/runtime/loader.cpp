@@ -7,21 +7,23 @@
 // resolves to the already loaded pxvk module. (CUDA 4.x runtimes such as
 // cudart32_41_4.dll ask for plain "nvcuda.dll" with LoadLibraryA, which the
 // loaded pxvk module would satisfy anyway; the redirect makes it explicit.)
+// 64-bit processes get the same treatment for cudart64_NN.dll.
 //
 // The same notification patches PhysXCore.dll's and PhysXDevice.dll's
-// LoadLibraryA/W/ExW imports so that their nvapi.dll requests resolve to
-// pxvk-nvapi.dll next to this DLL (see nvapi.cpp). Without it PhysX picks
-// CPU PhysX on machines without an NVIDIA driver. The redirect is the
-// default on every machine, so hardware selection behaves the same with or
-// without an NVIDIA driver (including one whose GPU is disabled or
-// unsupported). PXVK_NVAPI=system keeps the real NVAPI instead, and NVAPI
-// loads are also left alone if pxvk-nvapi.dll is absent.
+// (PhysXCore64.dll's and PhysXDevice64.dll's) LoadLibraryA/W/ExW imports so
+// that their nvapi.dll (nvapi64.dll) requests resolve to pxvk-nvapi.dll next
+// to this DLL (see nvapi.cpp). Without it PhysX picks CPU PhysX on machines
+// without an NVIDIA driver. The redirect is the default on every machine, so
+// hardware selection behaves the same with or without an NVIDIA driver
+// (including one whose GPU is disabled or unsupported). PXVK_NVAPI=system
+// keeps the real NVAPI instead, and NVAPI loads are also left alone if
+// pxvk-nvapi.dll is absent.
 //
-// pxvk also follows the process's 32-bit child processes, so that a store
-// or game launcher started through pxvk-launch (a Steam launch option)
+// pxvk also follows the process's child processes of its own bitness, so that
+// a store or game launcher started through pxvk-launch (a Steam launch option)
 // passes pxvk on to the game it starts. Every module's CreateProcessA/W
 // imports are patched (kernel32's and shell32's too, which covers
-// ShellExecute); a 32-bit child is created suspended, this DLL is injected
+// ShellExecute); such a child is created suspended, this DLL is injected
 // into it like pxvk-launch does, and it is resumed. PXVK_CHILDREN=0 turns
 // this off.
 #define WIN32_LEAN_AND_MEAN
@@ -50,6 +52,16 @@ using CreateProcessWFn = BOOL(WINAPI *)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, 
 using CreateProcessAFn = BOOL(WINAPI *)(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD,
                                         LPVOID, LPCSTR, LPSTARTUPINFOA, LPPROCESS_INFORMATION);
 using EnumProcessModulesFn = BOOL(WINAPI *)(HANDLE, HMODULE *, DWORD, LPDWORD);
+
+#ifdef _WIN64
+#define PXVK_NVAPI_DLL "nvapi64.dll"
+constexpr wchar_t kCudartPrefix[] = L"cudart64_";
+constexpr const wchar_t *kNvapiUsers[] = {L"PhysXCore64.dll", L"PhysXDevice64.dll"};
+#else
+#define PXVK_NVAPI_DLL "nvapi.dll"
+constexpr wchar_t kCudartPrefix[] = L"cudart32_";
+constexpr const wchar_t *kNvapiUsers[] = {L"PhysXCore.dll", L"PhysXDevice.dll"};
+#endif
 
 struct UnicodeString {
     USHORT length;
@@ -98,8 +110,8 @@ bool has_file_name(LPCSTR path, const char *name)
 
 bool is_driver_name(LPCWSTR path) { return has_file_name(path, L"nvcuda.dll"); }
 bool is_driver_name(LPCSTR path) { return has_file_name(path, "nvcuda.dll"); }
-bool is_nvapi_name(LPCWSTR path) { return g_nvapi_path[0] != L'\0' && has_file_name(path, L"nvapi.dll"); }
-bool is_nvapi_name(LPCSTR path) { return g_nvapi_path[0] != L'\0' && has_file_name(path, "nvapi.dll"); }
+bool is_nvapi_name(LPCWSTR path) { return g_nvapi_path[0] != L'\0' && has_file_name(path, L"" PXVK_NVAPI_DLL); }
+bool is_nvapi_name(LPCSTR path) { return g_nvapi_path[0] != L'\0' && has_file_name(path, PXVK_NVAPI_DLL); }
 
 HMODULE WINAPI redirect_load_library_w(LPCWSTR path)
 {
@@ -141,7 +153,7 @@ void *find_export(HMODULE module, const char *wanted)
     auto *base = reinterpret_cast<unsigned char *>(module);
     if (base == nullptr) return nullptr;
     const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
-    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
+    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
     const IMAGE_DATA_DIRECTORY &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
     if (dir.VirtualAddress == 0) return nullptr;
     const auto *exports = reinterpret_cast<const IMAGE_EXPORT_DIRECTORY *>(base + dir.VirtualAddress);
@@ -158,13 +170,11 @@ void *find_export(HMODULE module, const char *wanted)
     return nullptr;
 }
 
-// A new 32-bit child gets this DLL before it runs; others are only resumed.
+// A new child of this bitness gets this DLL before it runs; others are only
+// resumed.
 void follow_child(const PROCESS_INFORMATION &child, DWORD flags)
 {
-    BOOL self_wow64 = FALSE, child_wow64 = FALSE;
-    IsWow64Process(GetCurrentProcess(), &self_wow64);
-    if (IsWow64Process(child.hProcess, &child_wow64) && child_wow64 == self_wow64 &&
-        !(flags & (DEBUG_PROCESS | DEBUG_ONLY_THIS_PROCESS)))
+    if (same_bitness(child.hProcess) && !(flags & (DEBUG_PROCESS | DEBUG_ONLY_THIS_PROCESS)))
         inject_library(child.hProcess, g_module_path);
     if (!(flags & CREATE_SUSPENDED)) ResumeThread(child.hThread);
 }
@@ -200,16 +210,16 @@ void patch_imports(void *module_base, unsigned sets)
     auto *base = static_cast<unsigned char *>(module_base);
     const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
-    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
+    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return;
     const IMAGE_DATA_DIRECTORY &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (dir.VirtualAddress == 0) return;
     for (auto *desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + dir.VirtualAddress); desc->Name; ++desc) {
         if (!desc->OriginalFirstThunk || !desc->FirstThunk) continue;
-        auto *names = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + desc->OriginalFirstThunk);
-        auto *slots = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + desc->FirstThunk);
+        auto *names = reinterpret_cast<IMAGE_THUNK_DATA *>(base + desc->OriginalFirstThunk);
+        auto *slots = reinterpret_cast<IMAGE_THUNK_DATA *>(base + desc->FirstThunk);
         for (; names->u1.AddressOfData; ++names, ++slots) {
-            if (IMAGE_SNAP_BY_ORDINAL32(names->u1.Ordinal)) continue;
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
             const auto *import = reinterpret_cast<const IMAGE_IMPORT_BY_NAME *>(base + names->u1.AddressOfData);
             const char *name = reinterpret_cast<const char *>(import->Name);
             void **slot = reinterpret_cast<void **>(&slots->u1.Function);
@@ -238,10 +248,15 @@ bool follows_children(void *base, const wchar_t *name)
            _wcsicmp(name, L"kernelbase.dll") != 0 && _wcsicmp(name, L"ntdll.dll") != 0;
 }
 
-bool is_cudart(const wchar_t *name)
+// Which imports of a module to patch: CUDART loads the driver, the
+// kNvapiUsers NVAPI.
+unsigned imports_to_patch(void *base, const wchar_t *name)
 {
-    // cudart32_NN.dll for the classic CUDA runtimes shipped with PhysX.
-    return _wcsnicmp(name, L"cudart32_", 9) == 0;
+    unsigned sets = follows_children(base, name) ? kCreateProcess : 0u;
+    if (_wcsnicmp(name, kCudartPrefix, std::size(kCudartPrefix) - 1) == 0) sets |= kLoadLibrary;
+    for (const wchar_t *user : kNvapiUsers)
+        if (_wcsicmp(name, user) == 0) sets |= kLoadLibrary;
+    return sets;
 }
 
 VOID CALLBACK on_dll_notification(ULONG reason, const void *raw, void *)
@@ -253,10 +268,7 @@ VOID CALLBACK on_dll_notification(ULONG reason, const void *raw, void *)
     wchar_t name[64]{};
     const std::size_t count = std::min<std::size_t>(data->base_name->length / sizeof(wchar_t), std::size(name) - 1);
     std::wmemcpy(name, data->base_name->buffer, count);
-    unsigned sets = follows_children(data->base, name) ? kCreateProcess : 0u;
-    if (is_cudart(name) || _wcsicmp(name, L"PhysXCore.dll") == 0 || _wcsicmp(name, L"PhysXDevice.dll") == 0)
-        sets |= kLoadLibrary;
-    if (sets) patch_imports(data->base, sets);
+    if (const unsigned sets = imports_to_patch(data->base, name)) patch_imports(data->base, sets);
 }
 
 // A switch that is on unless set to 0, off, false or no (settings.h).
@@ -300,13 +312,9 @@ void install_driver_redirect(HMODULE self)
         reinterpret_cast<void *>(GetProcAddress(ntdll, "LdrUnregisterDllNotification")));
     if (g_load_library_w && g_load_library_ex_w && register_notification)
         register_notification(0, on_dll_notification, nullptr, &g_cookie);
-    // CUDART may already be loaded if pxvk was injected late.
-    for (const wchar_t *name : {L"cudart32_65.dll", L"cudart32_60.dll", L"cudart32_55.dll", L"cudart32_50_35.dll",
-                                L"cudart32_42_9.dll", L"cudart32_41_28.dll", L"cudart32_40_17.dll",
-                                L"cudart32_32_16.dll", L"cudart32_31_4.dll", L"cudart32_30_14.dll"})
-        if (HMODULE loaded = GetModuleHandleW(name)) patch_imports(loaded, kLoadLibrary);
-    // Modules already loaded (the executable, kernel32, shell32, ...) for
-    // child processes; later ones come through the notification.
+    // Modules already loaded: the executable, kernel32, shell32, ... for child
+    // processes, and CUDART and PhysX if pxvk was injected late. Later ones
+    // come through the notification.
     auto enum_modules = reinterpret_cast<EnumProcessModulesFn>(
         reinterpret_cast<void *>(GetProcAddress(kernel, "K32EnumProcessModules")));
     HMODULE modules[512];
@@ -316,7 +324,8 @@ void install_driver_redirect(HMODULE self)
             wchar_t path[MAX_PATH]{};
             GetModuleFileNameW(modules[i], path, MAX_PATH);
             const wchar_t *slash = std::wcsrchr(path, L'\\');
-            if (follows_children(modules[i], slash ? slash + 1 : path)) patch_imports(modules[i], kCreateProcess);
+            if (const unsigned sets = imports_to_patch(modules[i], slash ? slash + 1 : path))
+                patch_imports(modules[i], sets);
         }
     }
 }

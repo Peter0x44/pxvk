@@ -14,7 +14,8 @@
 
 typedef int32_t CUresult;
 typedef int32_t CUdevice;
-typedef uint32_t CUdeviceptr;
+typedef uintptr_t CUdeviceptr; /* the width of the process's pointers */
+typedef uint64_t CUtexObject;  /* 64-bit in 32-bit processes too */
 typedef struct CUctx_st *CUcontext;
 typedef struct CUmod_st *CUmodule;
 typedef struct CUfunc_st *CUfunction;
@@ -46,6 +47,49 @@ typedef struct CUdevprop_st {
     int clockRate;
     int textureAlign;
 } CUdevprop;
+
+
+/* CUDA_RESOURCE_DESC. res is a union; only the members pxvk supports are
+   declared. */
+typedef struct PxvkResourceDesc {
+    int32_t type; /* CUresourcetype */
+    union {
+        struct {
+            CUdeviceptr pointer;
+            CUarray_format format;
+            uint32_t channels;
+            size_t bytes;
+        } linear;
+        int32_t reserved[32];
+    } res;
+    uint32_t flags;
+} PxvkResourceDesc;
+
+typedef struct PxvkTextureDesc {
+    CUaddress_mode address_mode[3];
+    CUfilter_mode filter_mode;
+    uint32_t flags;
+    uint32_t max_anisotropy;
+    CUfilter_mode mipmap_filter_mode;
+    float mipmap_level_bias, min_mipmap_level, max_mipmap_level;
+    float border_color[4];
+    int32_t reserved[12];
+} PxvkTextureDesc;
+
+/* CUDA_RESOURCE_VIEW_DESC */
+typedef struct PxvkResourceViewDesc {
+    int32_t format;
+    size_t width, height, depth;
+    uint32_t first_level, last_level, first_layer, last_layer;
+    uint32_t reserved[16];
+} PxvkResourceViewDesc;
+
+enum {
+    PXVK_RESOURCE_TYPE_LINEAR = 2,
+    PXVK_FORMAT_UINT32 = 0x03,
+    PXVK_FORMAT_SINT32 = 0x0a,
+    PXVK_FORMAT_FLOAT = 0x20
+};
 
 enum {
     CUDA_SUCCESS = 0,
@@ -104,7 +148,10 @@ enum {
     CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID = 50,
     CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR = 81,
     CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR = 75,
-    CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR = 76
+    CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR = 76,
+    /* Undocumented: PhysXDevice64.dll finds the CUDA device of the GPU that
+       NVAPI names for PhysX by it. */
+    CU_DEVICE_ATTRIBUTE_NVAPI_GPU_ID = 0x20080402
 };
 
 static const uintptr_t PXVK_LAUNCH_PARAM_END = 0;

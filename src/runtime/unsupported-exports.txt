@@ -22,7 +22,6 @@ cuD3D10UnmapResources
 cuD3D10UnregisterResource
 cuD3D11CtxCreateOnDevice
 cuD3D11CtxCreate_v2
-cuD3D11GetDevice
 cuD3D11GetDevices
 cuD3D11GetDirect3DDevice
 cuD3D9Begin
@@ -73,6 +72,7 @@ cuGraphicsGLRegisterImage
 cuGraphicsMapResources
 cuGraphicsResourceGetMappedMipmappedArray
 cuGraphicsResourceGetMappedPointer_v2
+cuGraphicsResourceSetMapFlags
 cuGraphicsResourceSetMapFlags_v2
 cuGraphicsSubResourceGetMappedArray
 cuGraphicsUnmapResources
@@ -91,6 +91,7 @@ cuLinkDestroy
 cuMemAllocManaged
 cuMemAllocPitch_v2
 cuMemHostGetDevicePointer_v2
+cuMemHostRegister
 cuMemHostRegister_v2
 cuMemHostUnregister
 cuMemcpy
@@ -105,6 +106,8 @@ cuMemcpyPeer
 cuMemcpyPeerAsync
 cuMemsetD16Async
 cuMemsetD16_v2
+cuMemsetD2D16
+cuMemsetD2D32
 cuMemsetD2D8Async
 cuMemsetD2D8_v2
 cuMipmappedArrayCreate
@@ -120,14 +123,18 @@ cuSurfObjectCreate
 cuSurfObjectDestroy
 cuSurfObjectGetResourceDesc
 cuSurfRefSetArray
-cuTexObjectCreate
-cuTexObjectDestroy
 cuTexObjectGetResourceDesc
 cuTexObjectGetResourceViewDesc
 cuTexObjectGetTextureDesc
 cuTexRefCreate
 cuTexRefDestroy
+cuTexRefGetAddress
+cuTexRefGetAddressMode
 cuTexRefGetAddress_v2
+cuTexRefGetArray
+cuTexRefGetFilterMode
+cuTexRefGetFlags
+cuTexRefGetFormat
 cuTexRefSetAddress2D_v3
 cuTexRefSetArray
 cuTexRefSetMipmappedArray

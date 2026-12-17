@@ -1,12 +1,13 @@
 # pxvk architecture
 
-pxvk replaces the 32-bit NVIDIA CUDA driver (`nvcuda.dll`) inside a PhysX
+pxvk replaces the NVIDIA CUDA driver (`nvcuda.dll`) inside a PhysX
 application. Like ZLUDA it implements the driver API and the private CUDART
 export tables and compiles PTX at runtime; unlike ZLUDA it targets Vulkan
-compute directly and runs entirely inside the 32-bit process.
+compute directly and runs entirely inside the application's process. There is
+a 32-bit and a 64-bit build, each for applications of its own bitness.
 
 ```text
-application ── PhysX 2.8 ── cudart32_xx.dll ── nvcuda.dll (pxvk)
+application ── PhysX, FleX ── cudartNN_xx.dll ── nvcuda.dll (pxvk)
                                                  │
                     src/runtime   CUDA driver API, private export tables,
                                   contexts, memory, modules, launches
@@ -181,8 +182,8 @@ A self-contained library (no Windows, CUDA or Vulkan dependencies).
     `src/ptx/early_exit.cpp`): CUDA's barrier does not wait for exited
     threads, Vulkan's must be reached by all ([`64-bit.md`](64-bit.md)).
   - A texture object on linear memory is a 64-bit value holding the address,
-    element count and components, so fetches through one read no table. The
-    runtime does not create them yet.
+    element count and components, so fetches through one read no table
+    (`cuTexObjectCreate` in `runtime.cpp`).
   - `.surfref` declarations parse (APEX's IOFX declares four and never uses
     them); surface instructions are unsupported.
 
@@ -341,7 +342,9 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
   pxvk is injected by `pxvk-launch.exe` and patches CUDART's
   `LoadLibraryW/ExW` imports to return itself. It also patches the
   `LoadLibraryA/W/ExW` imports of `PhysXDevice.dll` and `PhysXCore.dll` so
-  that their `nvapi.dll` loads return `pxvk-nvapi.dll` from the same folder.
+  that their `nvapi.dll` loads return `pxvk-nvapi.dll` from the same folder
+  (in 64-bit processes `PhysXDevice64.dll`, `PhysXCore64.dll` and
+  `nvapi64.dll`).
   `PhysXDevice` loads NVAPI with `LOAD_LIBRARY_SEARCH_SYSTEM32`, so an
   application-local `nvapi.dll` is not found. The redirect is the default on
   every machine, NVIDIA included, so hardware selection does not depend on
@@ -350,9 +353,9 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
   `pxvk-nvapi.dll` is absent. It also follows child processes, so that a
   game launcher (a Steam launch option starts the launcher, not the game)
   passes pxvk on: every module's `CreateProcessA/W` imports are patched
-  (kernel32's and shell32's too, which covers `ShellExecute`), and a 32-bit
-  child is created suspended, gets pxvk through `inject.h` as
-  `pxvk-launch.exe` does, and is resumed (`PXVK_CHILDREN=0` disables this).
+  (kernel32's and shell32's too, which covers `ShellExecute`), and a
+  child of the same bitness is created suspended, gets pxvk through
+  `inject.h` as `pxvk-launch.exe` does, and is resumed (`PXVK_CHILDREN=0` disables this).
   The original `CreateProcess` is read from kernelbase's export table, not
   with `GetProcAddress`: in a process started suspended, the compatibility
   shim engine can answer `GetProcAddress` with a stub that calls back
@@ -397,7 +400,9 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
 - `runtime.cpp`: the driver API plus the six private export tables CUDART
   uses instead of most public entry points (module registration from the
   fatbin wrapper, context creation, context-local storage, ...; GUIDs and
-  slots are in the "private export tables" section). The device presents an
+  slots are in the "private export tables" section). One of them gives CUDART
+  the device's primary context, which it works in where the application has
+  created no context (FleX; PhysX creates its own). The device presents an
   sm_52 persona whose
   attributes mirror a real NVIDIA driver (CUDART validates against them; e.g.
   texture bindings fail if limits read as zero). The multiprocessor count
@@ -428,7 +433,8 @@ CUDA (0.7 s vs 1.7 s at startup, 107–215 ms vs 146–260 ms per switch).
   `unsupported-exports.txt` and the CUDA toolkit headers): unsupported
   exports that log their name and return `CUDA_ERROR_NOT_SUPPORTED`. Like
   the real entry points they are `__stdcall` and declare parameters of the
-  real sizes, so they pop exactly the caller's arguments.
+  real 32-bit sizes, so they pop exactly the caller's arguments (in 64-bit
+  code the caller does that, and the sizes do not matter).
 
 ## Vulkan requirements
 
@@ -484,7 +490,9 @@ behaves like a mobile driver: a 128 MiB storage range and 8-lane subgroups.
   30-80% of their GPU time for `.ftz` emulation on NVIDIA; frame rates are
   above native regardless.
 - Streams and events are serialized on one queue; no host-mapped memory,
-  arrays, surfaces or graphics interop (unused by the targets). The device
+  arrays, surfaces or graphics interop (of the games traced, only Arkham
+  Knight's smoke uses them). `cuD3D11GetDevice` names pxvk's device for any adapter, since
+  PhysX 3 has no GPU PhysX otherwise ([`64-bit.md`](64-bit.md)). The device
   reports `CAN_MAP_HOST_MEMORY` as 0, so PhysX 3 GPU (Batman: Arkham
   Origins) copies with `cuMemcpy*Async` instead of having its
   `MemCopyBatchedAsync` kernel write mapped pinned memory;
@@ -496,7 +504,9 @@ behaves like a mobile driver: a 128 MiB storage range and 8-lane subgroups.
 - Contexts are simplified to what PhysX does (one context per thread at a
   time): `cuCtxCreate` replaces the current context instead of pushing it,
   destroying a context clears it only from the calling thread's stack, and
-  `cuCtxSetCurrent(NULL)` clears rather than pops.
+  `cuCtxSetCurrent(NULL)` clears rather than pops. The primary context
+  ignores its flags and creation parameters. Neither destroying nor resetting
+  a context frees the memory allocated in it.
 - One process-wide lock covers every driver call, including GPU waits. A
   thread killed by `ExitProcess` while inside a call leaves it held, so a
   CUDA call from DLL detach in that state would hang.

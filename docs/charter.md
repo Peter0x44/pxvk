@@ -81,9 +81,8 @@ them). Stages are taken on one at a time, in this order:
    (particle buffers are small).
 4. **Now (from December 2026): 64-bit.** A 64-bit pxvk for 64-bit GPU PhysX games (Batman:
    Arkham Knight, the Metro Redux games, ...), which only matters on
-   non-NVIDIA hardware. Their PTX uses 64-bit pointers, which the current
-   design (a device pointer is a 32-bit offset into one buffer) does not
-   handle. Later 64-bit APEX titles may need graphics interop (ZLUDA's
+   non-NVIDIA hardware. Their PTX uses 64-bit pointers, which pxvk keeps as
+   32-bit offsets into one buffer with a zero upper half. Later 64-bit APEX titles may need graphics interop (ZLUDA's
    GameWorks support registers D3D11 2D and 3D textures, which suggests
    volume textures for smoke), so the stage starts with a 64-bit build of
    `tools/nvcuda-trace` and a native trace of Arkham Knight. Whether Metro
@@ -128,8 +127,9 @@ warp size remains 32.
 
 Out of scope for the current stage (64-bit) until a target workload
 requires them or the stage changes: later-stage items above (FleX, games'
-own CUDA effects), and anything no traced game uses (D3D/OpenGL–CUDA
-graphics interop, GRB, f64 arithmetic).
+own CUDA effects), and anything no traced game uses (Direct3D 9, Direct3D 10
+and OpenGL interop, GRB, f64 arithmetic). Arkham Knight's smoke does use
+Direct3D 11 interop.
 
 Out of scope for good: CUDA applications that are not games (Blender,
 compute and machine-learning software), and general CUDA support beyond

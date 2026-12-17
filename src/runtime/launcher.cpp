@@ -1,9 +1,11 @@
-// pxvk-launch.exe [--inject-dll <path>] [--] <32-bit application> [arguments]
+// pxvk-launch.exe [--inject-dll <path>] [--] <application> [arguments]
 //
-// Starts the application suspended, loads pxvk's nvcuda.dll (or the given
-// DLL) into it and resumes it. pxvk then follows the application's 32-bit
-// child processes itself (loader.cpp), so store launchers work: as a Steam
-// launch option, `"C:\pxvk\pxvk-launch.exe" %command%` (or `-- %command%`).
+// Starts the application suspended, loads pxvk's nvcuda.dll (or the given DLL)
+// into it and resumes it. There is a 32-bit and a 64-bit build, each for
+// applications of its own bitness. pxvk then follows the application's child
+// processes of that bitness itself (loader.cpp), so store launchers work: as a
+// Steam launch option, `"C:\pxvk\pxvk-launch.exe" %command%` (or `--
+// %command%`).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
@@ -104,7 +106,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     wchar_t **arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
     if (arguments == nullptr || argument_count < 2)
         return fail(L"Usage: pxvk-launch.exe [--inject-dll <path>] [--] "
-                    L"<32-bit application> [arguments]");
+                    L"<application> [arguments]");
 
     int application_argument = 1;
     std::wstring injected_path;
@@ -166,6 +168,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         injected_path.empty()
             ? directory(launcher_path) + L"\\nvcuda.dll"
             : injected_path;
+    if (!pxvk::runtime::same_bitness(process.hProcess)) {
+        TerminateProcess(process.hProcess, 2);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        return fail(sizeof(void *) == 8 ? L"This is a 32-bit application: use the 32-bit pxvk-launch.exe"
+                                        : L"This is a 64-bit application: use the 64-bit pxvk-launch.exe");
+    }
     const DWORD error = pxvk::runtime::inject_library(process.hProcess, runtime_path.c_str());
     if (error != 0) {
         TerminateProcess(process.hProcess, 2);

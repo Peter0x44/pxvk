@@ -13,13 +13,14 @@ the next release. As the charter says, it starts with traces, not code:
 - a native trace of Batman: Arkham Knight, to see its PTX (64-bit
   pointers), the runtimes it loads and any graphics interop (done, December
   2026);
-- then the design for 64-bit device pointers, which the current one (a
-  32-bit offset into one buffer) cannot express (done in the compiler).
+- then the design for 64-bit device pointers (done: they stay 32-bit offsets
+  into one buffer, with a zero upper half).
 
 [`64-bit.md`](64-bit.md) has the trace's findings, the design and the order
 of work: Arkham Knight's paper debris first, then its smoke, and Direct3D 11
-sharing last. Its debris kernels now match native in replays on NVIDIA and
-Intel. Next: the 64-bit runtime.
+sharing last. Its debris kernels match native in replays on NVIDIA and Intel,
+and the debris runs in the game on both. Next: the smoke's 3D
+textures and surfaces.
 
 nanofuxion's experimental `x64` branch (a 64-bit build tried with the FleX
 demo, not merged) is a reference, not a starting point to merge.
@@ -90,7 +91,7 @@ from Steam (the `PhysXLoader.dll` proxy only to the main menu):
   to the System Software's shared loader, loads pxvk in PhysX 2.x games
   from any store or shortcut.
 - The Steam launch option `"C:\pxvk\pxvk-launch.exe" %command%`; pxvk
-  follows 32-bit child processes, so game launchers pass it on.
+  follows child processes of its own bitness, so game launchers pass it on.
 
 Settings, the log included, can go in a `pxvk.ini` next to the game or
 next to `pxvk-launch.exe` (December 2026), since launch options cannot set

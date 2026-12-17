@@ -102,8 +102,8 @@ if(NOT MSVC)
     target_link_options(pxvk-nativeinfo PRIVATE -static)
 endif()
 
-# The nvcuda.dll replacement (32-bit only).
-if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)
+# The nvcuda.dll replacement, for applications of the build's own bitness.
+if(WIN32)
     add_library(nvcuda SHARED src/runtime/runtime.cpp src/runtime/loader.cpp src/runtime/stubs.cpp)
     set_target_properties(nvcuda PROPERTIES PREFIX "" OUTPUT_NAME "nvcuda")
     target_link_libraries(nvcuda PRIVATE pxvk-ptx pxvk-vk)
@@ -119,6 +119,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)
         target_link_options(pxvk-nvapi PRIVATE -static -Wl,--kill-at)
     endif()
 
+    add_executable(pxvk-launch WIN32 src/runtime/launcher.cpp)
+    target_link_libraries(pxvk-launch PRIVATE shell32)
+    if(NOT MSVC)
+        target_link_options(pxvk-launch PRIVATE -municode -static)
+    endif()
+endif()
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)
     # PhysXLoader.dll proxy (src/proxy/physxloader.c), the drop-in: replaces
     # a PhysX 2.x game's own loader and hands every call to the PhysX System
     # Software's. Built into build/x86/game-folder/ so it never sits next to
@@ -130,11 +138,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)
     target_link_libraries(pxvk-proxy-physxloader PRIVATE advapi32)
     if(NOT MSVC)
         target_link_options(pxvk-proxy-physxloader PRIVATE -static)
-    endif()
-    add_executable(pxvk-launch WIN32 src/runtime/launcher.cpp)
-    target_link_libraries(pxvk-launch PRIVATE shell32)
-    if(NOT MSVC)
-        target_link_options(pxvk-launch PRIVATE -municode -static)
     endif()
 endif()
 

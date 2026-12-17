@@ -103,7 +103,8 @@ what to include when reporting a problem.
   games need `pxvk-launch.exe`: on Steam through the launch option above,
   otherwise started directly, since GOG Galaxy and the EA app can't start
   games through it.
-- Only 32-bit PhysX 2.x games. Newer PhysX 3/4/5 games are not supported.
+- Only 32-bit games. 64-bit ones, such as Batman: Arkham Knight, do not work
+  yet.
 - Not yet available for phones or handhelds through Winlator.
 
 ## For developers

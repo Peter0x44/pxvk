@@ -14,12 +14,12 @@ at a time: the paper debris first, then the smoke.
 | PTX compiler for 64-bit kernels | done for the debris, PhysX 3 GPU and APEX Particles; the 22 debris kernels match native in replays |
 | 64-bit captures in `pxvk-replay` | done |
 | zlib-compressed PTX (FleX) | done |
-| 64-bit `nvcuda.dll`, NVAPI replacement and `pxvk-launch` | not started |
-| Paper debris in the game | not started |
+| 64-bit `nvcuda.dll`, NVAPI replacement and `pxvk-launch` | built, and tested outside the game with its CUDA runtime |
+| Paper debris in the game | runs through the benchmark on an RTX 5070 Laptop and its Intel iGPU; looked right by eye on NVIDIA; not tried on AMD |
 | 3D textures and surfaces (smoke) | not started |
 | Direct3D 11 sharing (smoke) | not started, last |
 
-pxvk does not run any 64-bit game yet: the runtime only builds for 32-bit.
+Arkham Knight is the first 64-bit game to run on pxvk (December 2026).
 
 ## Batman: Arkham Knight
 
@@ -35,16 +35,21 @@ effects and the rain option on.
   launches no kernels. With the game closed they can be set in
   `BmGame\Config\BmSystemSettings.ini`: `bEnableInteractiveSmoke` and
   `bEnableInteractivePaperDebris` (not the `bDefault...` lines).
+  `GFXSettings.BatmanArkhamKnight.xml` in `Documents\WB Games\Batman Arkham
+  Knight` has the same options (`Interactive_Smoke`,
+  `Interactive_Paper_Debris`) and wins where the two differ, so change both.
 - pxvk's drop-in does not apply: it replaces a game's `PhysXLoader.dll`, which
-  PhysX 3 games like this one do not ship. The game will start through a
-  64-bit `pxvk-launch.exe`, which also has to redirect NVAPI
+  PhysX 3 games like this one do not ship. The game is to start through the
+  64-bit `pxvk-launch.exe`, which also redirects NVAPI
   (`PhysXDevice64.dll` loads `nvapi64.dll`).
 - Copying `nvcuda.dll` next to `BatmanAK.exe` might work without the launcher.
   PhysX 3 GPU, APEX, `PhysXDevice64.dll` and both of the game's CUDA runtimes
   (`cudart64_55.dll` for the debris, `cudart64_42_9.dll` for texture
   compression) load it by plain name, which searches the game's folder first.
   Unlike the 32-bit CUDART, they import no function that gives the System32
-  path. NVAPI would still need redirecting. Not tried.
+  path. The loaded `nvcuda.dll` would redirect NVAPI itself if it is loaded
+  before `PhysXDevice64.dll` asks for it. This works for a test program
+  using `cudart64_55.dll`; not tried with the game.
 
 ### Libraries
 
@@ -62,8 +67,12 @@ effects and the rain option on.
 
 The trace has 1.36 million launches of 90 different kernels. A second run with
 only the paper debris on launched FleX kernels and nothing else (334,000
-launches), so the rest belongs to the smoke, or to the rain option, which was
-on only in the first run.
+launches), so the rest belongs to the smoke. The first run also had the
+game's other two GameWorks options on, which should need nothing from pxvk:
+enhanced light shafts (`bEnableVolumetricLighting`) come from
+`GFSDK_GodraysLib.x64.dll`, which takes a Direct3D 11 device and does not
+mention CUDA, and reviewers ran enhanced rain (`bEnableRainFX`) and the light
+shafts on AMD cards. No trace has rain without smoke, though.
 
 | | Paper debris | Smoke |
 |---|---|---|
@@ -163,7 +172,7 @@ A texture object on linear memory is a 64-bit value the kernel can decode by
 itself: element address, element count and components
 (`texture_object` in `src/ptx/compiler.h`). Fetches need no table, and the
 kernel does not have to know which objects exist. The runtime's
-`cuTexObjectCreate` will return such values. Captures contain native handles
+`cuTexObjectCreate` returns such values. Captures contain native handles
 instead, which `pxvk-replay` replaces. Native handles are small integers (1,
 2, ...), so it only replaces values the kernel loads as 64-bit integers from
 its parameters or a module global (FleX's `gParams`).
@@ -183,9 +192,85 @@ shape; of the 32-bit corpus those are only APEX's rigid-body (GRB) kernels.
 pass does not support, which leaves the kernel as it was. On the RTX 5070 the
 change costs `CalculateBounds` nothing measurable (8 µs either way).
 
+### Runtime
+
+The 32-bit and 64-bit `nvcuda.dll` are one source. Allocations, copies and
+launches work as before, with `CUdeviceptr` as wide as the process's pointers
+and its upper half always zero. What Arkham Knight needs beyond 32-bit PhysX:
+
+- **The primary context.** CUDART 5.5 asks for it through its private table
+  and works in it on a thread that has no context. FleX creates none: it makes
+  no driver calls of its own. Whether PhysX's context is current on FleX's
+  thread in the game is not known. pxvk used to return a dummy, which was
+  enough for PhysX 2.x and 3.x because they create a context before CUDART
+  needs one. The same table sets the primary context's creation parameters
+  and flags (ignored) and resets it (`cudaDeviceReset`), which unloads its
+  modules but keeps the context, since CUDART asks for it only once. This also
+  fixed 32-bit programs that use CUDART alone: every `cudaMalloc` failed.
+- **Attribute `0x20080402`**, undocumented: the NVAPI id of the device's GPU.
+  `PhysXDevice64.dll` looks for the CUDA device whose id is that of the GPU
+  NVAPI names for PhysX, and takes device 0 if none matches. pxvk's NVAPI calls
+  its GPU 1, and so does this.
+- **`cuD3D11GetDevice`**: the CUDA device of a display adapter. The game asks
+  PhysX 3 for Direct3D 11 interop, so PhysX 3 must create its context on the
+  GPU the game renders with, and has no GPU PhysX if this call fails. It skips
+  the call, and interop, if `PhysXDevice64.dll` reports a dedicated PhysX GPU
+  or SLI. pxvk's only device is the answer for every adapter, so PhysX 3
+  believes it can share. The sharing itself is not implemented yet.
+- **`cuTexObjectCreate`/`Destroy`** on linear memory with 32-bit elements.
+  Other resource types return `CUDA_ERROR_NOT_SUPPORTED` and are logged.
+- **Every entry point the DLLs look up must exist**, or they give up on the
+  GPU. The 64-bit DLL has all the names in the game's DLLs and in the trace.
+  Unsupported ones log their name and fail when called.
+
 ### How it was checked
 
-December 2026, RTX 5070 Laptop and Intel iGPU:
+The game, in December 2026, with its built-in benchmark on the RTX 5070 Laptop,
+the paper debris on and the smoke and rain options off, started with the
+64-bit `pxvk-launch.exe`:
+
+- It ran to the end with no error or unsupported call in pxvk's log, and the
+  game exited normally.
+- By eye nothing looked wrong: characters kick the paper around as they run
+  through it. It seemed to move a little more than natively, so this was
+  measured: two benchmark runs each on pxvk and native (RTX 5070), with the
+  positions and speeds FleX's `Finalize` writes captured at 70 points. Over the
+  62 points where all four runs had the same number of particles:
+
+  | | pxvk | native |
+  |---|---|---|
+  | mean speed (units/s) | 5.9, 6.6 | 6.0, 6.7 |
+  | particles moving (over 0.1) | 13.0%, 13.0% | 12.2%, 12.4% |
+  | flying (over 50) | 3.4%, 3.2% | 3.3%, 3.5% |
+- It launched the same 22 debris kernels as the captured native session, and
+  335,888 launches in all. Two native sessions with the same benchmark had
+  333,609 and 326,450. The launches end part of the way through: in the
+  native trace with both effects on, the smoke's continue to the end of the
+  benchmark and the paper's do not.
+- The benchmark reported 119.6 fps on average (80 at least),
+  and 119.0 (84 at least) natively, without the tracer. No run went above
+  about 120, so something limits it and this does not show which is faster:
+  V-sync was on.
+- With pxvk on the Intel iGPU instead (`PXVK_DEVICE=intel`), the same benchmark
+  ran without errors, with the same kernels, 335,635 launches and 119.6 fps.
+  While the paper moved, the game waited about 4 ms per frame for the GPU,
+  against 1.2 ms on the RTX 5070.
+
+The runtime, in December 2026, with a small program that loads the game's own
+`cudart64_55.dll`, registers FleX's fat binary, and copies, launches
+`NormalizeNormals` and reads back. It was started with the 64-bit
+`pxvk-launch.exe`:
+
+- Every CUDART call returns what it returns natively, including `cudaFree` of a
+  garbage address, and the kernel's output is bit-exact on the RTX 5070
+  and within 2 ULP on the Intel iGPU.
+- `PhysXDevice64.dll` gets pxvk's NVAPI and selects CUDA device 0.
+- Issuing a launch takes about 1 µs of CPU time, against 6.3 µs natively
+  (3,000 launches in a row, both including CUDART).
+- The same program in 32-bit, with `cudart32_65.dll` and Arkham City's
+  `KernelFluidCalcHash`, is bit-exact on both GPUs.
+
+The compiler, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 
 - All 22 debris kernels, and the 32 of PhysX 3 GPU and APEX Particles the
   trace launched, compile and pass `spirv-val` with and without `shaderInt64`;
@@ -229,7 +314,7 @@ over many launches, and everything the runtime does, only show in the game.
    before any runtime work. Done.
 3. zlib-compressed PTX in `src/ptx/fatbin.cpp`. Done.
 4. 64-bit runtime: `nvcuda.dll`, the NVAPI replacement and `pxvk-launch.exe`,
-   and what `cudart64_55.dll` asks of the driver.
+   and what `cudart64_55.dll` asks of the driver. Done.
 5. The paper debris in the game, on NVIDIA and then Intel and AMD.
 6. The smoke: 3D arrays and surfaces.
 7. Direct3D 11 sharing, which only the smoke uses, last.

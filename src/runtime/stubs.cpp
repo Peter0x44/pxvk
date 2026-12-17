@@ -159,12 +159,6 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuD3D11CtxCreate_v2(std::uint32_t, std::uint32
     pxvk_log_unsupported("cuD3D11CtxCreate_v2");
     return CUDA_ERROR_NOT_SUPPORTED;
 }
-// 8 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuD3D11GetDevice(std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuD3D11GetDevice");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
 // 20 bytes of arguments
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuD3D11GetDevices(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)
 {
@@ -466,6 +460,12 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceGetMappedPointer_v2(std::uin
     return CUDA_ERROR_NOT_SUPPORTED;
 }
 // 8 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceSetMapFlags(std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuGraphicsResourceSetMapFlags");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 8 bytes of arguments
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuGraphicsResourceSetMapFlags_v2(std::uint32_t, std::uint32_t)
 {
     pxvk_log_unsupported("cuGraphicsResourceSetMapFlags_v2");
@@ -574,6 +574,12 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemHostGetDevicePointer_v2(std::uint32_t, st
     return CUDA_ERROR_NOT_SUPPORTED;
 }
 // 12 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemHostRegister(std::uint32_t, std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuMemHostRegister");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 12 bytes of arguments
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemHostRegister_v2(std::uint32_t, std::uint32_t, std::uint32_t)
 {
     pxvk_log_unsupported("cuMemHostRegister_v2");
@@ -655,6 +661,18 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD16Async(std::uint32_t, std::uint32_t,
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD16_v2(std::uint32_t, std::uint32_t, std::uint32_t)
 {
     pxvk_log_unsupported("cuMemsetD16_v2");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 20 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD2D16(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuMemsetD2D16");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 20 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD2D32(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuMemsetD2D32");
     return CUDA_ERROR_NOT_SUPPORTED;
 }
 // 24 bytes of arguments
@@ -747,18 +765,6 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuSurfRefSetArray(std::uint32_t, std::uint32_t
     pxvk_log_unsupported("cuSurfRefSetArray");
     return CUDA_ERROR_NOT_SUPPORTED;
 }
-// 16 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexObjectCreate(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)
-{
-    pxvk_log_unsupported("cuTexObjectCreate");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
-// 8 bytes of arguments
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexObjectDestroy(std::uint64_t)
-{
-    pxvk_log_unsupported("cuTexObjectDestroy");
-    return CUDA_ERROR_NOT_SUPPORTED;
-}
 // 12 bytes of arguments
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexObjectGetResourceDesc(std::uint32_t, std::uint64_t)
 {
@@ -790,9 +796,45 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefDestroy(std::uint32_t)
     return CUDA_ERROR_NOT_SUPPORTED;
 }
 // 8 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefGetAddress(std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuTexRefGetAddress");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 12 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefGetAddressMode(std::uint32_t, std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuTexRefGetAddressMode");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 8 bytes of arguments
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefGetAddress_v2(std::uint32_t, std::uint32_t)
 {
     pxvk_log_unsupported("cuTexRefGetAddress_v2");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 8 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefGetArray(std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuTexRefGetArray");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 8 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefGetFilterMode(std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuTexRefGetFilterMode");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 8 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefGetFlags(std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuTexRefGetFlags");
+    return CUDA_ERROR_NOT_SUPPORTED;
+}
+// 12 bytes of arguments
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefGetFormat(std::uint32_t, std::uint32_t, std::uint32_t)
+{
+    pxvk_log_unsupported("cuTexRefGetFormat");
     return CUDA_ERROR_NOT_SUPPORTED;
 }
 // 16 bytes of arguments

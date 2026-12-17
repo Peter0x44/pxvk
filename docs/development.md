@@ -1,7 +1,7 @@
 # Developing pxvk
 
-pxvk takes the place of the NVIDIA CUDA driver (`nvcuda.dll`) inside a 32-bit
-PhysX 2.8 application. It compiles PhysX's GPU kernels from PTX to SPIR-V at
+pxvk takes the place of the NVIDIA CUDA driver (`nvcuda.dll`) inside a GPU
+PhysX application. It compiles PhysX's GPU kernels from PTX to SPIR-V at
 runtime and runs them with Vulkan compute. It is not a general CUDA
 implementation ([`charter.md`](charter.md)).
 
@@ -18,8 +18,9 @@ cmake -S . -B build/x86 -G Ninja -DCMAKE_C_COMPILER=i686-w64-mingw32-gcc `
 cmake --build build/x86
 ```
 
-The 64-bit stage ([`64-bit.md`](64-bit.md)) has no 64-bit runtime yet, but the
-developer tools build for 64-bit, with the same w64devkit:
+The runtime and developer tools also build for 64-bit games, with the same
+w64devkit. Batman: Arkham Knight's paper debris runs on it
+([`64-bit.md`](64-bit.md)):
 
 ```powershell
 cmake -S . -B build/x64 -G Ninja -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc `
@@ -33,7 +34,9 @@ On Linux, add `-DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86`
 `build/x86` then contains the three runtime files (`pxvk-launch.exe`,
 `nvcuda.dll`, `pxvk-nvapi.dll`), which depend only on Windows system DLLs,
 the drop-in proxy `game-folder/PhysXLoader.dll` (`src/proxy`), and the
-developer tools below.
+developer tools below. `build/x64` has the same without the proxy. The files
+have the same names, so keep the two apart; `pxvk-launch.exe` refuses a
+program of the other bitness. The release package is 32-bit only so far.
 
 `python tools/package.py` turns a build into the release package
 (`dist/pxvk-<commit>/` and `.zip`): the runtime files, `game-folder`, the

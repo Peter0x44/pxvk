@@ -1,4 +1,5 @@
-// pxvk nvcuda.dll: CUDA driver API for classic 32-bit GPU PhysX on Vulkan.
+// pxvk nvcuda.dll: CUDA driver API for GPU PhysX on Vulkan, for 32-bit and
+// 64-bit applications.
 //
 // Architecture (see docs/architecture.md):
 //   * Modules arrive as classic fatbins (through CUDART's private export
@@ -6,7 +7,8 @@
 //     allocated immediately; each kernel is compiled to SPIR-V on first use.
 //   * CUDA device memory is a single device-local Vulkan buffer. Device
 //     pointers are byte offsets into it (the first 64 KiB are never used, so
-//     null and small values stay invalid).
+//     null and small values stay invalid). They fit in 32 bits in 64-bit
+//     applications too, whose pointers have a zero upper half.
 //   * Pinned host memory (cuMemHostAlloc) is host-visible Vulkan memory, so
 //     async copies to/from it are plain recorded GPU copies.
 //   * All work is recorded into one ordered batch and submitted only when the
@@ -31,8 +33,6 @@
 #include <string>
 #include <vector>
 
-static_assert(sizeof(void *) == 4, "pxvk runtime requires a 32-bit build");
-
 namespace {
 
 using namespace pxvk;
@@ -41,6 +41,7 @@ constexpr std::uint32_t kHeapReserve = 0x10000;
 constexpr std::uint32_t kAllocationAlignment = 256;
 constexpr std::uint32_t kWrapperMagic = 0x466243b1u;
 constexpr std::uint32_t kFatbinMagic = 0xBA55ED50u;
+constexpr int kPointerBits = static_cast<int>(sizeof(void *) * 8);
 
 HMODULE g_module = nullptr;
 
@@ -103,7 +104,7 @@ struct TexRef {
     Module *module = nullptr;
     std::string name;
     std::uint32_t address = 0, bytes = 0;
-    int format = 0x20; // CU_AD_FORMAT_FLOAT
+    int format = PXVK_FORMAT_FLOAT;
     int components = 1;
 };
 
@@ -139,6 +140,15 @@ struct Module {
     std::map<std::string, std::unique_ptr<TexRef>> texrefs;
     std::map<std::string, std::unique_ptr<SurfRef>> surfrefs;
     std::map<std::string, std::unique_ptr<Function>> functions;
+};
+
+// cuTexObjectCreate. The handle itself says what kernels need
+// (ptx::texture_object); this is only for the handle's validity and captures.
+// Two objects on the same memory are the same handle.
+struct TexObject {
+    std::uint32_t address = 0, bytes = 0;
+    int format = 0, components = 0;
+    unsigned references = 0;
 };
 
 struct HostRegion {
@@ -193,6 +203,8 @@ struct State {
     std::set<Module *> live_modules;
     std::set<Function *> functions;
     std::set<TexRef *> texrefs;
+    CUcontext primary_context = nullptr; // see dark_cudart_context
+    std::map<CUtexObject, TexObject> texobjects;
     std::map<char *, HostRegion> host;
     std::set<Context *> contexts;
     std::set<Event *> events;
@@ -237,6 +249,8 @@ bool api_log_enabled()
     static const bool enabled = env_flag("PXVK_API_LOG");
     return enabled;
 }
+// CUdeviceptr as a printf argument for %08llx.
+unsigned long long log_address(CUdeviceptr address) { return address; }
 #define API_LOG(...)                                                                     do {                                                                                     if (api_log_enabled()) {                                                                 char api_buffer_[256];                                                               std::snprintf(api_buffer_, sizeof(api_buffer_), __VA_ARGS__);                        state().log.write("api f=%s t=%lu %s", env("PXVK_FRAME").c_str(), GetCurrentThreadId(), api_buffer_);         }                                                                                } while (0)
 
 CUresult failure(State &s, const char *what, const std::string &error, CUresult code = CUDA_ERROR_UNKNOWN)
@@ -393,9 +407,10 @@ CUresult allocate(State &s, std::size_t requested, std::uint32_t alignment, std:
     return CUDA_SUCCESS;
 }
 
-bool release(State &s, std::uint32_t address)
+bool release(State &s, std::uint64_t address)
 {
-    const auto found = s.used.find(address);
+    if (address > 0xFFFFFFFFu) return false;
+    const auto found = s.used.find(static_cast<std::uint32_t>(address));
     if (found == s.used.end()) return false;
     const std::uint32_t start = found->first, size = found->second;
     s.used.erase(found);
@@ -404,12 +419,14 @@ bool release(State &s, std::uint32_t address)
 }
 
 // The allocation containing [address, address + bytes), if any.
-bool valid_range(const State &s, std::uint32_t address, std::size_t bytes)
+bool valid_range(const State &s, std::uint64_t address, std::size_t bytes)
 {
-    auto it = s.used.upper_bound(address);
+    if (address > 0xFFFFFFFFu) return false;
+    auto it = s.used.upper_bound(static_cast<std::uint32_t>(address));
     if (it == s.used.begin()) return false;
     --it;
-    return std::uint64_t(address) + bytes <= std::uint64_t(it->first) + it->second;
+    const std::uint64_t end = std::uint64_t(it->first) + it->second;
+    return address <= end && bytes <= end - address;
 }
 
 const HostRegion *pinned(const State &s, const void *pointer, std::size_t bytes)
@@ -433,7 +450,7 @@ CUresult load_ptx(State &s, const std::string &text, CUmodule *output)
         s.log.write("module parse failed: %s", e.what());
         return CUDA_ERROR_INVALID_IMAGE;
     }
-    if (module->ast.address_size != 32) {
+    if (module->ast.address_size != kPointerBits) {
         s.log.write("module rejected: .address_size %d", module->ast.address_size);
         return CUDA_ERROR_INVALID_IMAGE;
     }
@@ -719,8 +736,8 @@ void capture_snapshot(State &s, unsigned ordinal, const char *suffix)
             bool nonzero = false;
             for (std::uint32_t i = 0; i < length && !nonzero; ++i) nonzero = buffer[page + i] != 0;
             if (!nonzero) continue;
-            const std::uint32_t header[2] = {u.first + page, length};
-            std::fwrite(header, 4, 2, file);
+            const std::uintptr_t header[2] = {u.first + page, length};
+            std::fwrite(header, sizeof(header), 1, file);
             std::fwrite(buffer.data() + page, 1, length, file);
         }
     }
@@ -736,6 +753,9 @@ unsigned capture_begin(State &s, const Function &f, const std::uint32_t grid[3],
     char path[1200];
     std::snprintf(path, sizeof(path), "%s\\capture_%06u.txt", env("PXVK_CAPTURE_DIR").c_str(), ordinal);
     if (FILE *meta = std::fopen(path, "w")) {
+        // Addresses have as many digits as the tracer gives them.
+        const int digits = kPointerBits / 4;
+        if (kPointerBits == 64) std::fprintf(meta, "pointer_bits 64\n");
         std::fprintf(meta, "kernel %s\nframe %s\nlaunch %u\nfatbin 0\n", f.name.c_str(), env("PXVK_FRAME").c_str(),
                      ordinal);
         std::fprintf(meta, "grid %u %u %u\nblock %u %u %u\nshared %u\nparams ", grid[0], grid[1], grid[2], block[0],
@@ -743,11 +763,14 @@ unsigned capture_begin(State &s, const Function &f, const std::uint32_t grid[3],
         for (std::size_t i = 0; i < param_bytes; ++i) std::fprintf(meta, "%02x", params[i]);
         std::fprintf(meta, "\n");
         for (const auto &g : f.module->globals)
-            std::fprintf(meta, "global %s %08x %u\n", g.first.c_str(), g.second.first, g.second.second);
+            std::fprintf(meta, "global %s %0*x %u\n", g.first.c_str(), digits, g.second.first, g.second.second);
         for (const auto &t : f.module->texrefs)
-            std::fprintf(meta, "texref %s %08x %u %d %d\n", t.first.c_str(), t.second->address, t.second->bytes,
+            std::fprintf(meta, "texref %s %0*x %u %d %d\n", t.first.c_str(), digits, t.second->address, t.second->bytes,
                          t.second->format, t.second->components);
-        for (const auto &u : s.used) std::fprintf(meta, "allocation %08x %u\n", u.first, u.second);
+        for (const auto &t : s.texobjects)
+            std::fprintf(meta, "texobj %016llx %0*x %u %d %d\n", static_cast<unsigned long long>(t.first), digits,
+                         t.second.address, t.second.bytes, t.second.format, t.second.components);
+        for (const auto &u : s.used) std::fprintf(meta, "allocation %0*x %u\n", digits, u.first, u.second);
         std::fclose(meta);
     }
     capture_snapshot(s, ordinal, "before");
@@ -759,7 +782,7 @@ CUresult copy_htod(State &s, CUdeviceptr dst, const void *src, std::size_t bytes
 {
     if (bytes == 0) return CUDA_SUCCESS;
     if (src == nullptr || !valid_range(s, dst, bytes)) return CUDA_ERROR_INVALID_VALUE;
-    API_LOG("%s dst=%08x bytes=%u", async ? "htod_async" : "htod", dst, static_cast<unsigned>(bytes));
+    API_LOG("%s dst=%08llx bytes=%u", async ? "htod_async" : "htod", log_address(dst), static_cast<unsigned>(bytes));
     // The source is captured now even for async copies from pinned memory.
     // Real hardware starts such DMA almost immediately, and PhysX reuses its
     // pinned staging ring relying on that; deferring the read to the next
@@ -780,7 +803,7 @@ CUresult copy_dtoh(State &s, void *dst, CUdeviceptr src, std::size_t bytes, bool
 {
     if (bytes == 0) return CUDA_SUCCESS;
     if (dst == nullptr || !valid_range(s, src, bytes)) return CUDA_ERROR_INVALID_VALUE;
-    API_LOG("%s src=%08x bytes=%u", async ? "dtoh_async" : "dtoh", src, static_cast<unsigned>(bytes));
+    API_LOG("%s src=%08llx bytes=%u", async ? "dtoh_async" : "dtoh", log_address(src), static_cast<unsigned>(bytes));
     std::string error;
     const HostRegion *region = async ? pinned(s, dst, bytes) : nullptr;
     const bool ok = region
@@ -850,6 +873,9 @@ constexpr unsigned char kHeapGuid[16] = {0x19, 0x5b, 0xcb, 0xf4, 0xd6, 0x7d, 0x0
 
 CUresult PXVK_CUDAAPI dark_get_module(CUmodule *module, const PxvkFatbinWrapper *wrapper);
 CUresult PXVK_CUDAAPI dark_cudart_context(CUcontext *context, CUdevice device);
+CUresult PXVK_CUDAAPI dark_primary_parameters(CUdevice device, const size_t *parameters);
+CUresult PXVK_CUDAAPI dark_primary_flags(CUdevice device, unsigned int flags);
+CUresult PXVK_CUDAAPI dark_primary_reset(CUdevice device);
 void PXVK_CUDAAPI dark_unknown_buffer1(void **pointer, size_t *size);
 void PXVK_CUDAAPI dark_unknown_buffer2(void **pointer, size_t *size);
 CUresult PXVK_CUDAAPI dark_cls_put(CUcontext context, void *key, void *value, ContextDestructor destructor);
@@ -863,7 +889,10 @@ const void *const *cudart_table()
 {
     static void *table[13] = {reinterpret_cast<void *>(13 * sizeof(void *)),
                               reinterpret_cast<void *>(&dark_get_module),
-                              reinterpret_cast<void *>(&dark_cudart_context)};
+                              reinterpret_cast<void *>(&dark_cudart_context),
+                              reinterpret_cast<void *>(&dark_primary_parameters),
+                              reinterpret_cast<void *>(&dark_primary_flags),
+                              reinterpret_cast<void *>(&dark_primary_reset)};
     return table;
 }
 const void *const *tools_runtime_table()
@@ -897,15 +926,20 @@ const void *const *heap_table()
     return table;
 }
 
-CUresult create_context(State &s, CUcontext *output, unsigned flags, CUdevice device)
+CUcontext new_context(State &s, unsigned flags, const char *kind)
 {
-    if (output == nullptr || device != 0) return CUDA_ERROR_INVALID_VALUE;
     Context *context = new Context;
     context->flags = flags;
     s.contexts.insert(context);
-    *output = reinterpret_cast<CUcontext>(context);
+    s.log.write("context create %p flags=%u%s", static_cast<void *>(context), flags, kind);
+    return reinterpret_cast<CUcontext>(context);
+}
+
+CUresult create_context(State &s, CUcontext *output, unsigned flags, CUdevice device)
+{
+    if (output == nullptr || device != 0) return CUDA_ERROR_INVALID_VALUE;
+    *output = new_context(s, flags, "");
     set_current_context(*output);
-    s.log.write("context create %p flags=%u", static_cast<void *>(context), flags);
     return CUDA_SUCCESS;
 }
 
@@ -1009,6 +1043,10 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuDeviceGetAttribute(int *output, CUdevice_att
     LOCK;
     REQUIRE;
     const auto &caps = s.device.caps();
+    if (attribute == CU_DEVICE_ATTRIBUTE_NVAPI_GPU_ID) {
+        *output = 1; // the id pxvk-nvapi.dll gives its GPU
+        return CUDA_SUCCESS;
+    }
     if (attribute <= 0 || attribute > 90) {
         *output = 0;
         return CUDA_ERROR_INVALID_VALUE;
@@ -1066,6 +1104,19 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuDeviceGetProperties(CUdevprop *p, CUdevice d
     p->regsPerBlock = 65536;
     p->clockRate = 1500000;
     p->textureAlign = 512;
+    return CUDA_SUCCESS;
+}
+
+// The CUDA device that can share resources with a Direct3D 11 adapter. PhysX 3
+// creates its context on it when the game asks for Direct3D 11 interop, and
+// gives up on GPU PhysX without one. pxvk's only device is the answer for any
+// adapter, whichever GPU it runs on.
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuD3D11GetDevice(CUdevice *device, void *adapter)
+{
+    if (!device || !adapter) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    REQUIRE;
+    *device = 0;
     return CUDA_SUCCESS;
 }
 
@@ -1147,33 +1198,51 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuCtxSynchronize(void)
     return synchronize(s);
 }
 
+namespace {
+
+// Unloads a context's modules and takes its context-local storage, whose
+// destructors the caller must run (run_destructors) once it has released the
+// lock. PhysX relies on the unloading: it never calls cuModuleUnload, it
+// destroys the context on every scene change and registers its modules again.
+std::map<std::uintptr_t, ClsValue> empty_context(State &s, Context *c)
+{
+    synchronize(s);
+    std::vector<Module *> owned;
+    for (Module *m : s.live_modules)
+        if (m->context == reinterpret_cast<CUcontext>(c)) owned.push_back(m);
+    for (Module *m : owned) unload_module(s, m);
+    std::map<std::uintptr_t, ClsValue> storage;
+    storage.swap(c->cls);
+    return storage;
+}
+
+void run_destructors(CUcontext context, const std::map<std::uintptr_t, ClsValue> &storage)
+{
+    for (const auto &item : storage)
+        if (item.second.destructor)
+            item.second.destructor(context, reinterpret_cast<void *>(item.first), item.second.value);
+}
+
+} // namespace
+
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuCtxDetach(CUcontext context)
 {
     State &s = state();
-    std::map<std::uintptr_t, ClsValue> callbacks;
+    std::map<std::uintptr_t, ClsValue> storage;
     {
         std::lock_guard<std::recursive_mutex> lock(s.mutex);
         if (!context) context = current_context();
         Context *c = context_of(s, context);
         if (!c) return CUDA_ERROR_INVALID_CONTEXT;
-        synchronize(s);
-        // Like CUDA, destroying a context unloads its modules. PhysX relies
-        // on this: it never calls cuModuleUnload, it destroys the context
-        // on every scene change and registers its modules again.
-        std::vector<Module *> owned;
-        for (Module *m : s.live_modules)
-            if (m->context == context) owned.push_back(m);
-        for (Module *m : owned) unload_module(s, m);
-        callbacks.swap(c->cls);
+        storage = empty_context(s, c);
         s.contexts.erase(c);
+        if (context == s.primary_context) s.primary_context = nullptr;
         delete c;
         for (auto &entry : t_context_stack)
             if (entry == context) entry = nullptr;
         s.log.write("context destroy %p", static_cast<void *>(context));
     }
-    for (const auto &item : callbacks)
-        if (item.second.destructor)
-            item.second.destructor(context, reinterpret_cast<void *>(item.first), item.second.value);
+    run_destructors(context, storage);
     return CUDA_SUCCESS;
 }
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuCtxDestroy_v2(CUcontext c) { return cuCtxDetach(c); }
@@ -1367,10 +1436,8 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemFree(CUdeviceptr p) { return cuMemFree_v2
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemGetAddressRange_v2(CUdeviceptr *base, size_t *bytes, CUdeviceptr pointer)
 {
     LOCK;
-    auto it = s.used.upper_bound(pointer);
-    if (it == s.used.begin()) return CUDA_ERROR_NOT_FOUND;
-    --it;
-    if (pointer >= it->first + it->second) return CUDA_ERROR_NOT_FOUND;
+    if (!valid_range(s, pointer, 1)) return CUDA_ERROR_NOT_FOUND;
+    const auto it = std::prev(s.used.upper_bound(static_cast<std::uint32_t>(pointer)));
     if (base) *base = it->first;
     if (bytes) *bytes = it->second;
     return CUDA_SUCCESS;
@@ -1439,7 +1506,7 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemcpyDtoDAsync(CUdeviceptr d, CUdeviceptr s
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD8_v2(CUdeviceptr destination, unsigned char value, size_t bytes)
 {
     LOCK;
-    API_LOG("memset dst=%08x value=%u bytes=%u", destination, value, static_cast<unsigned>(bytes));
+    API_LOG("memset dst=%08llx value=%u bytes=%u", log_address(destination), value, static_cast<unsigned>(bytes));
     if (bytes == 0) return CUDA_SUCCESS;
     if (!valid_range(s, destination, bytes)) return CUDA_ERROR_INVALID_VALUE;
     std::string error;
@@ -1453,7 +1520,7 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD8Async(CUdeviceptr d, unsigned char v
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD32_v2(CUdeviceptr destination, unsigned int value, size_t count)
 {
     LOCK;
-    API_LOG("memset32 dst=%08x value=%08x count=%u", destination, value, static_cast<unsigned>(count));
+    API_LOG("memset32 dst=%08llx value=%08x count=%u", log_address(destination), value, static_cast<unsigned>(count));
     if (count == 0) return CUDA_SUCCESS;
     if ((destination & 3) != 0 || count > 0x3fffffffu || !valid_range(s, destination, count * 4))
         return CUDA_ERROR_INVALID_VALUE;
@@ -1467,14 +1534,20 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD32Async(CUdeviceptr d, unsigned int v
 // Texture references
 // ============================================================================
 
+// Only 32-bit element formats are lowered (u32, s32, f32).
+bool supported_format(CUarray_format format)
+{
+    return format == PXVK_FORMAT_UINT32 || format == PXVK_FORMAT_SINT32 || format == PXVK_FORMAT_FLOAT;
+}
+
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetAddress_v2(size_t *offset, CUtexref handle, CUdeviceptr pointer, size_t bytes)
 {
     LOCK;
-    API_LOG("texbind ref=%p ptr=%08x bytes=%u", static_cast<void *>(handle), pointer, static_cast<unsigned>(bytes));
+    API_LOG("texbind ref=%p ptr=%08llx bytes=%u", static_cast<void *>(handle), log_address(pointer), static_cast<unsigned>(bytes));
     TexRef *t = texref_of(s, handle);
     if (!t) return CUDA_ERROR_INVALID_HANDLE;
     if (bytes != 0 && !valid_range(s, pointer, bytes)) return CUDA_ERROR_INVALID_VALUE;
-    t->address = pointer;
+    t->address = static_cast<std::uint32_t>(pointer);
     t->bytes = static_cast<std::uint32_t>(bytes);
     // No hardware alignment requirement: fetches use the exact address.
     if (offset) *offset = 0;
@@ -1488,8 +1561,7 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetFormat(CUtexref handle, CUarray_for
     LOCK;
     TexRef *t = texref_of(s, handle);
     if (!t) return CUDA_ERROR_INVALID_HANDLE;
-    // Only 32-bit element formats are lowered (u32, s32, f32).
-    if (format != 0x03 && format != 0x0a && format != 0x20) {
+    if (!supported_format(format)) {
         s.log.write("texture %s: unsupported format 0x%x", t->name.c_str(), format);
         return CUDA_ERROR_NOT_SUPPORTED;
     }
@@ -1514,6 +1586,53 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetMipmapLevelBias(CUtexref, float) { 
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetMipmapLevelClamp(CUtexref, float, float) { return CUDA_SUCCESS; }
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetMaxAnisotropy(CUtexref, unsigned int) { return CUDA_SUCCESS; }
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetAddressMode(CUtexref, int, CUaddress_mode) { return CUDA_SUCCESS; }
+
+// ============================================================================
+// Texture objects
+// ============================================================================
+
+// FleX (Batman: Arkham Knight) makes them on linear memory, which a kernel
+// reads as a bounds-checked array. Arrays and mipmaps are unsupported.
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexObjectCreate(CUtexObject *object, const PxvkResourceDesc *resource,
+                                                    const PxvkTextureDesc *texture, const PxvkResourceViewDesc *view)
+{
+    if (!object || !resource || !texture) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    REQUIRE;
+    if (resource->type != PXVK_RESOURCE_TYPE_LINEAR || view) {
+        s.log.write("texture object: unsupported resource type %d view=%d", resource->type, view != nullptr);
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    const auto &linear = resource->res.linear;
+    if (linear.channels != 1 && linear.channels != 2 && linear.channels != 4) return CUDA_ERROR_INVALID_VALUE;
+    if (!supported_format(linear.format)) {
+        s.log.write("texture object: unsupported format 0x%x", linear.format);
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    if (linear.bytes == 0 || !valid_range(s, linear.pointer, linear.bytes)) return CUDA_ERROR_INVALID_VALUE;
+    const auto address = static_cast<std::uint32_t>(linear.pointer);
+    const auto bytes = static_cast<std::uint32_t>(linear.bytes);
+    const CUtexObject handle = ptx::texture_object(address, bytes / (4u * linear.channels), linear.channels);
+    TexObject &t = s.texobjects[handle];
+    t.address = address;
+    t.bytes = bytes;
+    t.format = linear.format;
+    t.components = static_cast<int>(linear.channels);
+    ++t.references;
+    *object = handle;
+    API_LOG("texobj create %016llx ptr=%08x bytes=%u", static_cast<unsigned long long>(handle), address, bytes);
+    return CUDA_SUCCESS;
+}
+
+CUresult destroy_object(std::map<CUtexObject, TexObject> &objects, CUtexObject object)
+{
+    const auto found = objects.find(object);
+    if (found == objects.end()) return CUDA_ERROR_INVALID_VALUE;
+    if (--found->second.references == 0) objects.erase(found);
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexObjectDestroy(CUtexObject object) { LOCK; return destroy_object(s.texobjects, object); }
 
 // ============================================================================
 // Functions and launches
@@ -1789,9 +1908,45 @@ CUresult PXVK_CUDAAPI dark_get_module(CUmodule *module, const PxvkFatbinWrapper 
 CUresult PXVK_CUDAAPI dark_cudart_context(CUcontext *context, CUdevice device)
 {
     if (!context || device != 0) return CUDA_ERROR_INVALID_VALUE;
-    // CUDART only checks for success here and then creates its context
-    // through the context-bypass table.
-    *context = reinterpret_cast<CUcontext>(static_cast<std::uintptr_t>(0xdeadbeefu));
+    LOCK;
+    REQUIRE;
+    // The device's primary context, which is not made current. CUDART asks
+    // for it up front, and makes it current itself in a thread that has no
+    // context when it needs one. FleX (Batman: Arkham Knight) creates none.
+    // PhysX creates a context of its own, which CUDART then uses instead.
+    if (!s.primary_context) s.primary_context = new_context(s, 0, " primary");
+    *context = s.primary_context;
+    return CUDA_SUCCESS;
+}
+
+// How to create the primary context: scheduling flags, or (attribute, value)
+// pairs ending with 0 that name the Direct3D or OpenGL device it will share
+// resources with. Neither makes a difference here.
+CUresult PXVK_CUDAAPI dark_primary_parameters(CUdevice device, const size_t *)
+{
+    return device == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_DEVICE;
+}
+CUresult PXVK_CUDAAPI dark_primary_flags(CUdevice device, unsigned int)
+{
+    return device == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_DEVICE;
+}
+
+// cudaDeviceReset. The context loses its contents but stays valid, and current
+// where it was: CUDART asks for its handle once and uses it ever after.
+CUresult PXVK_CUDAAPI dark_primary_reset(CUdevice device)
+{
+    if (device != 0) return CUDA_ERROR_INVALID_DEVICE;
+    CUcontext context;
+    std::map<std::uintptr_t, ClsValue> storage;
+    {
+        LOCK;
+        context = s.primary_context;
+        Context *c = context_of(s, context);
+        if (!c) return CUDA_SUCCESS;
+        storage = empty_context(s, c);
+        s.log.write("context reset %p", static_cast<void *>(context));
+    }
+    run_destructors(context, storage);
     return CUDA_SUCCESS;
 }
 

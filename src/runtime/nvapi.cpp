@@ -2,13 +2,14 @@
 //
 // The PhysX runtime (PhysXDevice.dll, PhysXCore.dll) asks NVAPI for a
 // CUDA-capable GPU before it makes any CUDA call; without an NVIDIA driver
-// there is no nvapi.dll and PhysX silently falls back to CPU PhysX. This DLL
-// reports one PhysX-capable GPU. loader.cpp redirects only the PhysX DLLs'
-// nvapi.dll loads to it (PhysXDevice uses LOAD_LIBRARY_SEARCH_SYSTEM32, so
-// an application-local nvapi.dll is never found), only in processes
-// started through pxvk-launch. This is the default on NVIDIA machines too,
-// so hardware selection is the same everywhere; PXVK_NVAPI=system keeps the
-// driver's NVAPI. The application's own NVAPI use is untouched.
+// there is no nvapi.dll (64-bit: nvapi64.dll) and PhysX silently falls back to
+// CPU PhysX. This DLL reports one PhysX-capable GPU. loader.cpp redirects only
+// the PhysX DLLs' nvapi.dll loads to it (PhysXDevice uses
+// LOAD_LIBRARY_SEARCH_SYSTEM32, so an application-local nvapi.dll is never
+// found), only in processes started through pxvk-launch. This is the default
+// on NVIDIA machines too, so hardware selection is the same everywhere;
+// PXVK_NVAPI=system keeps the driver's NVAPI. The application's own NVAPI use
+// is untouched.
 //
 // NVAPI exports a single function, nvapi_QueryInterface(id), returning a
 // cdecl function pointer or null for an unknown id ("no implementation",
@@ -59,8 +60,8 @@ struct DisplayDriverVersion {
     char adapter[64];
 };
 
-static_assert(sizeof(ComputeTopologyV1) == 72, "NVAPI V1 topology ABI mismatch");
-static_assert(sizeof(ComputeTopologyV2) == 12, "NVAPI V2 topology ABI mismatch");
+static_assert(sizeof(ComputeTopologyV1) == (sizeof(void *) == 8 ? 136 : 72), "NVAPI V1 topology ABI mismatch");
+static_assert(sizeof(ComputeTopologyV2) == (sizeof(void *) == 8 ? 16 : 12), "NVAPI V2 topology ABI mismatch");
 static_assert(sizeof(DisplayDriverVersion) == 140, "NVAPI driver version ABI mismatch");
 
 constexpr std::uint32_t make_version(std::uint32_t size, std::uint32_t version)
