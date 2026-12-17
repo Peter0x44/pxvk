@@ -2,7 +2,7 @@
 """pxvk regression checks.
 
   check.py [--build DIR] [--build64 DIR] [--ptx DIR] [--captures DIR ...] [--device NAME ...]
-           [--no-opcheck]
+           [--no-opcheck] [--cudart DLL ...]
 
 Steps (each skipped when its inputs are absent):
   1. build the 32-bit tree with CMake/Ninja (i686 MinGW by default), and the
@@ -17,13 +17,17 @@ Steps (each skipped when its inputs are absent):
      game the driver allows). The accepted differences in docs/accuracy.md
      are expected; any other fails the check. The 64-bit build's opcheck
      runs too, with and without shaderInt64
-  4. pxvk-replay of every capture directory on every --device; any launch
+  4. pxvk-cudatest, a small CUDA application, on pxvk's nvcuda.dll through
+     NVIDIA's CUDA runtimes (--cudart, by default those of the PhysX System
+     Software), compared with the native driver if there is one
+  5. pxvk-replay of every capture directory on every --device; any launch
      graded BAD or FAIL fails the check, except kernels in RACY_KERNELS
 
 Captures and PTX come from proprietary PhysX binaries and stay local; see
 docs/testing.md for how to produce them.
 """
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -97,6 +101,58 @@ def run_opcheck(opcheck, flags, label, devices, failures):
         renamed.cleanup()
 
 
+def run_cudatest(build, cudart, devices, failures):
+    """Runs pxvk-cudatest with one CUDA runtime, natively and on pxvk."""
+    program = build / "pxvk-cudatest.exe"
+    runtime = build / "nvcuda.dll"
+
+    def run(command, output, environment=None):
+        """Returns the exit code, the driver's path and the output's other lines."""
+        try:
+            code = subprocess.run([str(c) for c in command] + [str(cudart), str(output)],
+                                  env={**os.environ, **(environment or {})}, timeout=120).returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+        lines = output.read_text(errors="replace").splitlines() if output.exists() else []
+        driver = next((l[8:] for l in lines if l.startswith("driver: ")), "")
+        return code, driver, [l for l in lines if not l.startswith("driver: ")]
+
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        # Named like a game the driver allows 32-bit CUDA on RTX 50 cards.
+        renamed = folder / "borderlands2.exe"
+        shutil.copy2(program, renamed)
+        code, _, native = run([renamed], folder / "native.txt")
+        if code == 3:
+            native = None
+            print(f"  {cudart.name}: no native CUDA driver, checking only the expected results")
+        elif code != 0:
+            # The test itself is wrong, or this driver cannot run it.
+            failures.append(f"cudatest {cudart.name}, native: exit code {code}")
+            print(f"  {cudart.name}, native: failed (exit code {code})")
+            native = None
+        for index, device in enumerate(devices):
+            log = folder / f"pxvk{index}.log"
+            environment = {"PXVK_LOG": str(log), "PXVK_CACHE_DIR": "off"}
+            if device:
+                environment["PXVK_DEVICE"] = device
+            code, driver, lines = run([build / "pxvk-launch.exe", program], folder / f"pxvk{index}.txt", environment)
+            problems = [l for l in lines if l.startswith("FAIL ")]
+            if code != 0 and not problems:
+                problems.append(f"exit code {code} after: {lines[-1] if lines else 'nothing'}")
+            if driver and not os.path.samefile(driver, runtime):
+                problems.append(f"ran on {driver}")
+            if native is not None and not problems and lines != native:
+                first = next((i for i, (a, b) in enumerate(zip(native, lines)) if a != b), min(len(native), len(lines)))
+                problems.append("differs from native: " + " / ".join(
+                    side[first] if first < len(side) else "(end)" for side in (native, lines)))
+            if log.exists():
+                problems += [l for l in log.read_text(errors="replace").splitlines() if l.startswith("unsupported call")]
+            where = f"{cudart.name}, {device or 'default'}"
+            print(f"  {where}: " + ("ok" if not problems else f"{len(problems)} problem(s), first: {problems[0]}"))
+            failures += [f"cudatest {where}: {l}" for l in problems]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", default=str(ROOT / "build" / "x86"))
@@ -105,6 +161,7 @@ def main():
     parser.add_argument("--captures", nargs="*", default=[], help="capture directories (nvcuda-trace output)")
     parser.add_argument("--device", nargs="*", default=[""], help="Vulkan device name fragments to test")
     parser.add_argument("--no-opcheck", action="store_true")
+    parser.add_argument("--cudart", nargs="*", help="cudart32_NN.dll and cudart64_NN.dll files to test nvcuda.dll with")
     parser.add_argument("--no-build", action="store_true")
     args = parser.parse_args()
     if not args.device:
@@ -177,6 +234,22 @@ def main():
                 run_opcheck(build64 / "pxvk-opcheck.exe", flags, label, args.device, failures)
         else:
             print(f"  64-bit skipped: no build in {build64} (docs/development.md)")
+
+    step("nvcuda.dll through the CUDA runtime")
+    if args.cudart is not None:
+        runtimes = [Path(c).resolve() for c in args.cudart]
+    else:
+        common = Path(os.environ.get("ProgramFiles(x86)", "")) / "NVIDIA Corporation" / "PhysX" / "Common"
+        runtimes = sorted(common.glob("cudart??_*.dll"))
+        if not runtimes:
+            print(f"  skipped: no CUDA runtime in {common}")
+    for cudart in runtimes:
+        if not cudart.name.lower().startswith("cudart64"):
+            run_cudatest(build, cudart, args.device, failures)
+        elif has_64_bit:
+            run_cudatest(build64, cudart, args.device, failures)
+        else:
+            print(f"  {cudart.name}: skipped: no build in {build64}")
 
     for capture in args.captures:
         for device in args.device:

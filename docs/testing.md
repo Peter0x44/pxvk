@@ -306,6 +306,37 @@ python tools\game-bench.py run pxvk-1 --mode pxvk --seconds 110 --exe $bl2 -- be
 python tools\game-bench.py report native-1 pxvk-1
 ```
 
+## The runtime: `pxvk-cudatest`
+
+opcheck and replay use the compiler and the Vulkan layer directly and never
+load `nvcuda.dll` (`src/runtime`). `pxvk-cudatest` (`tools/cudatest`) is a
+small CUDA application for that, in 32-bit and 64-bit. It loads one of NVIDIA's
+CUDA runtimes, which loads `nvcuda.dll`, and registers a kernel, variables and
+a texture of its own, so it needs no PhysX files beyond the runtime. Then it
+allocates, copies, launches, checks the results and frees: in the first
+thread, in a second one, in two contexts it creates and destroys as PhysX
+does, and after `cudaDeviceReset`. In 64-bit it also uses texture objects
+where the runtime has them (CUDA 5.0). Last, it asks `PhysXDevice.dll`, if there is one next to the CUDA runtime, which GPU
+PhysX would use.
+
+The results are exact on any GPU and checked without a native driver. With
+one, `check.py` also compares every return code with it. By default it uses
+the four CUDA runtimes the PhysX System Software installs (4.1 and 6.5);
+`--cudart` names others, such as a game's:
+
+```powershell
+python tools\check.py --no-opcheck --device nvidia intel --cudart "C:\GOG Games\Batman Arkham Knight\Binaries\Win64\cudart64_55.dll"
+```
+
+By hand, with the output in a file because `pxvk-launch` has no console:
+
+```powershell
+build\x64\pxvk-launch.exe "$PWD\build\x64\pxvk-cudatest.exe" "C:\Program Files (x86)\NVIDIA Corporation\PhysX\Common\cudart64_65.dll" "$PWD\test-output\cudatest.txt"
+```
+
+It does not cover what PhysX does with the driver API directly, or the order
+of calls in a real game.
+
 ## Regression check
 
 The PTX corpus is extracted from a PhysX runtime DLL; this needs no NVIDIA
@@ -318,7 +349,8 @@ python tools\check.py --ptx tmp\extracted-ptx --captures <capture dirs> --device
 ```
 
 Builds, compiles and validates every kernel of the PTX corpus (with
-`spirv-val` when it is on `PATH`), runs opcheck and replays the captures.
+`spirv-val` when it is on `PATH`), runs opcheck and `pxvk-cudatest`, and
+replays the captures.
 The corpus is compiled three times: with maximal reconvergence, which every
 desktop driver has and `pxvk-ptxc` uses by default, and with the
 memory-fence fallback for devices without it

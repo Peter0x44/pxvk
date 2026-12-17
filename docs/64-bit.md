@@ -270,6 +270,11 @@ The runtime, in December 2026, with a small program that loads the game's own
 - The same program in 32-bit, with `cudart32_65.dll` and Arkham City's
   `KernelFluidCalcHash`, is bit-exact on both GPUs.
 
+`pxvk-cudatest` ([`testing.md`](testing.md)) has since replaced that program,
+with kernels of its own. It returns the same codes and results as native on both
+GPUs, with the game's runtime and the PhysX System Software's four, and is part
+of the regression check.
+
 The compiler, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 
 - All 22 debris kernels, and the 32 of PhysX 3 GPU and APEX Particles the

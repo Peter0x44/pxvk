@@ -124,6 +124,12 @@ if(WIN32)
     if(NOT MSVC)
         target_link_options(pxvk-launch PRIVATE -municode -static)
     endif()
+
+    # A CUDA application that tests nvcuda.dll through NVIDIA's CUDA runtime.
+    add_executable(pxvk-cudatest tools/cudatest/main.cpp)
+    if(NOT MSVC)
+        target_link_options(pxvk-cudatest PRIVATE -static)
+    endif()
 endif()
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND WIN32)

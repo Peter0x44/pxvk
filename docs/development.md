@@ -76,13 +76,14 @@ run the GPU tests.
 |---|---|
 | `pxvk-ptxc` | compile PTX kernels to SPIR-V |
 | `pxvk-opcheck` | compare every PTX instruction variant with the native driver |
+| `pxvk-cudatest` | test `nvcuda.dll` through NVIDIA's CUDA runtimes, as PhysX 2.x and FleX use it |
 | `pxvk-warptest` | stress warp-synchronous shared memory with skewed lanes, per barrier strategy |
 | `pxvk-replay` | replay captured native kernel launches on Vulkan and grade the results |
 | `pxvk-nativeinfo` | native kernel attributes and compiled code, for comparison |
 | `pxvk-heapprobe` | a device's heaps and memory types, and how much of one type a 32-bit process can allocate against its address space (`--2gb` for a process without `/LARGEADDRESSAWARE`) |
 | `pxvk-run`, `pxvk-harness.dll` | deterministic runs of the GLUT SDK samples (used by `bench.py`) |
 | `tools/nvcuda-trace` | native CUDA proxy that logs calls and captures launches, for 32- and 64-bit programs (separate CMake project) |
-| `tools/check.py` | regression check: corpus, opcheck, replays |
+| `tools/check.py` | regression check: corpus, opcheck, CUDA runtime test, replays |
 | `tools/package.py` | build the release package (`dist/pxvk-<commit>.zip`) |
 | `tools/bench.py` | native/pxvk sample runs, frame rates and image comparison |
 | `pxvk-framelog.dll`, `tools/game-bench.py` | native/pxvk frame-time runs of Direct3D 9 games (Borderlands 2's PhysX benchmark) |
