@@ -14,7 +14,8 @@
 //                bytes [0, param_bytes)            packed kernel parameters
 //                bytes [texture_table_offset, ...) per texref: {address,
 //                                                   element count,
-//                                                   components, 0}
+//                                                   components, 0}, or
+//                                                   {array_object(), 0, 0}
 //                bytes [symbol_table_offset, ...)  u32 CUDA address of each
 //                                                   KernelInfo::symbols entry
 // Specialization constants:
@@ -50,6 +51,26 @@ constexpr std::uint32_t kTextureEntryBytes = 16;
 constexpr std::uint64_t texture_object(std::uint32_t address, std::uint32_t count, std::uint32_t components)
 {
     return address | (static_cast<std::uint64_t>((count & 0x3fffffffu) | ((components - 1u) << 30)) << 32);
+}
+
+// A CUDA array is a run of rows in the heap, without padding between them. A
+// texture or surface object on one is a 64-bit value too:
+//   bits 0-2    log2 of the bytes per element
+//   bit  3      components are half floats (otherwise 32-bit)
+//   bits 4-5    components per element, minus one
+//   bits 8-31   CUDA address of element (0, 0, 0), which is 256-aligned
+//   bits 32-42  width, 43-53 height, 54-63 depth, in elements (at least 1)
+// Every texture fetch is a point sample at unnormalised coordinates with a
+// zero border.
+constexpr std::uint32_t kArrayAlignment = 256;
+constexpr std::uint32_t kArrayMaxWidth = 2047, kArrayMaxHeight = 2047, kArrayMaxDepth = 1023;
+constexpr std::uint64_t array_object(std::uint32_t address, std::uint32_t width, std::uint32_t height,
+                                     std::uint32_t depth, bool half_float, std::uint32_t components)
+{
+    const std::uint32_t bytes = components * (half_float ? 2u : 4u);
+    const std::uint32_t log2 = bytes == 2 ? 1u : bytes == 4 ? 2u : bytes == 8 ? 3u : 4u;
+    const std::uint32_t low = address | log2 | (half_float ? 8u : 0u) | (components - 1u) << 4;
+    return low | static_cast<std::uint64_t>(width | height << 11 | depth << 22) << 32;
 }
 
 struct CompileOptions {

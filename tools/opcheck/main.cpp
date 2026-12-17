@@ -11,7 +11,8 @@
 // random bit patterns, ordinary floats and special values.
 //
 // A 64-bit build uses the 64-bit driver and .address_size 64 kernels, and
-// also runs the variants that need them (64-bit addresses, texture objects).
+// also runs the variants that need them (64-bit addresses, texture objects,
+// CUDA arrays). For those with arrays, the arrays are compared as well.
 //
 // --no-int64 compiles as for a device without shaderInt64.
 //
@@ -60,7 +61,35 @@ struct TextureDescription {
     int words[26] = {};
 };
 static_assert(!k64Bit || (sizeof(LinearResource) == 144 && offsetof(LinearResource, flags) == 136), "CUDA_RESOURCE_DESC");
-constexpr int kFormatFloat = 0x20, kFormatInt32 = 0x0a; // CUarray_format
+constexpr int kFormatFloat = 0x20, kFormatHalf = 0x10, kFormatInt32 = 0x0a, kFormatUint32 = 0x03; // CUarray_format
+
+// CUDA_RESOURCE_DESC for an array, CUDA_ARRAY3D_DESCRIPTOR and CUDA_MEMCPY3D
+// (64-bit).
+struct ArrayResource {
+    int type = 0; // CU_RESOURCE_TYPE_ARRAY
+    void *array;
+    int reserved[32] = {};
+};
+struct ArrayDescriptor {
+    std::size_t width, height, depth; // in elements; depth 0 is a 2D array
+    int format;
+    unsigned channels;
+    unsigned flags;
+};
+struct Copy3DSide {
+    std::size_t x = 0, y = 0, z = 0, lod = 0;
+    unsigned type = 0;
+    const void *host = nullptr;
+    CUdeviceptr device = 0;
+    void *array = nullptr;
+    void *reserved = nullptr;
+    std::size_t pitch = 0, height = 0;
+};
+struct Copy3D {
+    Copy3DSide source, destination;
+    std::size_t width_bytes, height, depth;
+};
+static_assert(!k64Bit || (sizeof(ArrayResource) == 144 && sizeof(Copy3D) == 200), "CUDA array structures");
 
 struct Cuda {
     HMODULE dll = nullptr;
@@ -77,6 +106,9 @@ struct Cuda {
                                         unsigned, unsigned, void *, void **, void **) = nullptr;
     CUresult(__stdcall *cuCtxSynchronize)() = nullptr;
     CUresult(__stdcall *cuTexObjectCreate)(std::uint64_t *, const void *, const void *, const void *) = nullptr;
+    CUresult(__stdcall *cuSurfObjectCreate)(std::uint64_t *, const void *) = nullptr;
+    CUresult(__stdcall *cuArray3DCreate)(void **, const ArrayDescriptor *) = nullptr;
+    CUresult(__stdcall *cuMemcpy3D)(const Copy3D *) = nullptr;
     CUcontext context = nullptr;
 
     bool load()
@@ -98,7 +130,9 @@ struct Cuda {
             !get(cuModuleGetFunction, "cuModuleGetFunction") || !get(cuModuleUnload, "cuModuleUnload") ||
             !get(cuMemAlloc, "cuMemAlloc_v2") || !get(cuMemcpyHtoD, "cuMemcpyHtoD_v2") ||
             !get(cuMemcpyDtoH, "cuMemcpyDtoH_v2") || !get(cuLaunchKernel, "cuLaunchKernel") ||
-            !get(cuCtxSynchronize, "cuCtxSynchronize") || !get(cuTexObjectCreate, "cuTexObjectCreate"))
+            !get(cuCtxSynchronize, "cuCtxSynchronize") || !get(cuTexObjectCreate, "cuTexObjectCreate") ||
+            !get(cuSurfObjectCreate, "cuSurfObjectCreate") || !get(cuArray3DCreate, "cuArray3DCreate_v2") ||
+            !get(cuMemcpy3D, "cuMemcpy3D_v2"))
             return false;
         CUdevice device = 0;
         return cuInit(0) == 0 && cuDeviceGet(&device, 0) == 0 && cuCtxCreate(&context, 0, device) == 0;
@@ -406,6 +440,10 @@ const Variant kVariants[] = {
     {"rem.u32 {d}, {a}, {b};", 'i', "ii"},
     {"rcp.rn.f32 {d}, {a};", 'f', "f"},
     {"sqrt.rn.f32 {d}, {a};", 'f', "f"},
+    {"ex2.approx.f32 {d}, {a};", 'f', "f"},
+    {"ex2.approx.ftz.f32 {d}, {a};", 'f', "f"},
+    {"lg2.approx.f32 {d}, {a};", 'f', "f"},
+    {"lg2.approx.ftz.f32 {d}, {a};", 'f', "f"},
     // %clock varies by design; check that reading it compiles and runs.
     {"mov.u32 %i5, %clock; and.b32 %i6, %i5, 0; or.b32 {d}, %i6, {a};", 'i', "i"},
     {"mul.wide.s16 {d}, {a}, {b};", 'i', "hh"},
@@ -606,6 +644,50 @@ const Variant kVariants[] = {
     // the input buffer, with coordinates in and out of range.
     {"ld.param.u64 %w9, [ptexf]; and.b32 %r9, {a}, 0x3FF; tex.1d.v4.f32.s32 {%f4, %f5, %f6, {d}}, [%w9, {%r9}];", 'f', "i"},
     {"ld.param.u64 %w9, [ptexf]; tex.1d.v4.f32.s32 {%f4, {d}, %f5, %f6}, [%w9, {{a}}];", 'f', "i"},
+    // 3D and 2D arrays (APEX's TurbulenceFS). FETCH reads at whole coordinates
+    // inside the array and a little outside it, FETCH_AT anywhere.
+#define FETCH_XYZ "and.b32 %r20, {a}, 127; sub.s32 %r20, %r20, 8; and.b32 %r21, {b}, 63; sub.s32 %r21, %r21, 8; " \
+                  "and.b32 %r22, {c}, 63; sub.s32 %r22, %r22, 8; cvt.rn.f32.s32 %f4, %r20; cvt.rn.f32.s32 %f5, %r21; cvt.rn.f32.s32 %f6, %r22; "
+#define FETCH(NAME, TYPE, TO) FETCH_XYZ "ld.param.u64 %w9, [t_" NAME "]; tex.3d.v4." TYPE ".f32 {" TO "}, [%w9, {%f4, %f5, %f6, %f6}];"
+    {FETCH("f1", "f32", "{d}, %f1, %f2, %f3"), 'f', "iii"},
+    {FETCH("f1", "f32", "%f1, {d}, %f2, %f3"), 'f', "iii"},
+    {FETCH("f1", "f32", "%f1, %f2, {d}, %f3"), 'f', "iii"},
+    {FETCH("f1", "f32", "%f1, %f2, %f3, {d}"), 'f', "iii"},
+    {FETCH("h4", "f32", "{d}, %f1, %f2, %f3"), 'f', "iii"},
+    {FETCH("h4", "f32", "%f1, {d}, %f2, %f3"), 'f', "iii"},
+    {FETCH("h4", "f32", "%f1, %f2, {d}, %f3"), 'f', "iii"},
+    {FETCH("h4", "f32", "%f1, %f2, %f3, {d}"), 'f', "iii"},
+    {FETCH("f4", "f32", "%f1, %f2, {d}, %f3"), 'f', "iii"},
+    {FETCH("f4", "f32", "%f1, %f2, %f3, {d}"), 'f', "iii"},
+    {FETCH("u1", "u32", "{d}, %r24, %r25, %r26"), 'i', "iii"},
+    {FETCH("u1", "u32", "%r24, {d}, %r25, %r26"), 'i', "iii"},
+    {FETCH("u1", "u32", "%r24, %r25, %r26, {d}"), 'i', "iii"},
+    {FETCH_XYZ "ld.param.u64 %w9, [t_u2d]; tex.2d.v4.u32.f32 {{d}, %r24, %r25, %r26}, [%w9, {%f4, %f5}];", 'i', "iii"},
+#define FETCH_AT(SCALE) "ld.param.u64 %w9, [t_f1]; and.b32 %r20, {a}, 0xFFFFFF; cvt.rn.f32.u32 %f4, %r20; mul.f32 %f4, %f4, " SCALE \
+                        "; tex.3d.v4.f32.f32 {{d}, %f1, %f2, %f3}, [%w9, {%f4, %f4, %f4, %f4}];"
+    {FETCH_AT("0f36000000"), 'f', "i"}, // 2^-19: 0 to 32 in steps below what filtering resolves
+    {"ld.param.u64 %w9, [t_f1]; tex.3d.v4.f32.f32 {{d}, %f1, %f2, %f3}, [%w9, {{a}, {b}, {c}, {c}}];", 'f', "fff"},
+    // Every thread stores to its own element, moved by (DX, DY, DZ).
+#define ELEMENT(DX, DY, DZ) "shr.u32 %r20, %r4, 4; rem.u32 %r21, %r20, 60; add.s32 %r21, %r21, " DX "; div.u32 %r22, %r20, 60; " \
+                            "rem.u32 %r22, %r22, 30; add.s32 %r22, %r22, " DY "; div.u32 %r23, %r20, 1800; add.s32 %r23, %r23, " DZ "; "
+#define STORE(NAME, TYPE, SHIFT, VALUES, DX, DY, DZ) ELEMENT(DX, DY, DZ) "shl.b32 %r21, %r21, " SHIFT "; ld.param.u64 %w9, [s_" NAME \
+                                                     "]; sust.b.3d." TYPE ".zero [%w9, {%r21, %r22, %r23, %r23}], {" VALUES "}; mov.u32 {d}, 0;"
+    {STORE("u1", "b32", "2", "{a}", "0", "0", "0"), 'i', "i"},
+    {STORE("u1", "b32", "2", "{a}", "3", "2", "7"), 'i', "i"},
+    {STORE("f1", "b32", "2", "{a}", "-3", "-2", "-1"), 'i', "f"},
+    {STORE("h4", "b64", "3", "{a}", "0", "0", "0"), 'i', "l"},
+    {STORE("h4", "b64", "3", "{a}", "-1", "1", "5"), 'i', "l"},
+    {STORE("f4", "v4.b32", "4", "{a}, {b}, {a}, {b}", "1", "0", "-1"), 'i', "ii"},
+    {ELEMENT("0", "0", "0") "shl.b32 %r21, %r21, 2; ld.param.u64 %w9, [s_u1]; @{b} sust.b.3d.b32.zero [%w9, {%r21, %r22, %r23, %r23}], {{a}}; mov.u32 {d}, 0;", 'i', "ip"},
+    {"shr.u32 %r20, %r4, 4; rem.u32 %r21, %r20, 70; div.u32 %r22, %r20, 70; shl.b32 %r21, %r21, 2; ld.param.u64 %w9, [s_u2d]; "
+     "sust.b.2d.b32.zero [%w9, {%r21, %r22}], {{a}}; mov.u32 {d}, 0;", 'i', "i"},
+#define LOAD(NAME, TYPE, MODE, SHIFT, TO) FETCH_XYZ "shl.b32 %r20, %r20, " SHIFT "; ld.param.u64 %w9, [s_" NAME "]; suld.b.3d." TYPE MODE \
+                                          " {" TO "}, [%w9, {%r20, %r21, %r22, %r22}];"
+    {LOAD("u1", "b32", ".zero", "2", "{d}"), 'i', "iii"},
+    {LOAD("u1", "b32", ".clamp", "2", "{d}"), 'i', "iii"},
+    {LOAD("h4", "b64", ".zero", "3", "{d}"), 'l', "iii"},
+    {LOAD("f4", "v4.b32", ".zero", "4", "%r24, %r25, {d}, %r26"), 'i', "iii"},
+    {"{ .reg .b16 w; cvt.rn.f16.f32 w, {a}; mov.b16 {d}, w; }", 'h', "f"},
     {"ld.param.u64 %w9, [ptexi]; and.b32 %r9, {a}, 0xFFF; tex.1d.v4.s32.s32 {{d}, %i5, %i6, %i7}, [%w9, {%r9}];", 'i', "i"},
     {"ld.param.u64 %w9, [ptexi]; tex.1d.v4.s32.s32 {{d}, %i5, %i6, %i7}, [%w9, {{a}}];", 'i', "i"},
     // FleX's SolveVelocities: max(x, 0.0) in double.
@@ -654,6 +736,28 @@ const Variant kVariants[] = {
      setp_f64_constant<Cmp::lt, 0x3E7AD7F29ABCAF48ull, false, true>},
 };
 
+// CUDA arrays for the variants that mention their objects: [t_NAME] is the
+// texture object, with point sampling and a zero border, and [s_NAME] the
+// surface object. The sizes tell the dimensions apart and are no powers of
+// two, and the 3D arrays have an element for each of the default 65536 threads.
+struct ArrayCase {
+    const char *name;
+    std::uint32_t width, height, depth; // depth 0 is a 2D array
+    int format;
+    std::uint32_t channels;
+
+    bool half() const { return format == kFormatHalf; }
+    std::size_t row_bytes() const { return std::size_t{width} * channels * (half() ? 2 : 4); }
+    std::size_t bytes() const { return row_bytes() * height * std::max(depth, 1u); }
+};
+const ArrayCase kArrays[] = {
+    {"f1", 60, 30, 40, kFormatFloat, 1}, {"u1", 60, 30, 40, kFormatUint32, 1}, {"h4", 60, 30, 40, kFormatHalf, 4},
+    {"f4", 60, 30, 40, kFormatFloat, 4}, {"u2d", 60, 30, 0, kFormatUint32, 1},
+};
+constexpr std::size_t kArrayCount = sizeof(kArrays) / sizeof(kArrays[0]);
+
+bool uses_arrays(const Variant &v) { return std::strstr(v.text, "[t_") || std::strstr(v.text, "[s_"); }
+
 std::string reg_for(char cls, int index)
 {
     switch (cls) {
@@ -666,14 +770,43 @@ std::string reg_for(char cls, int index)
     }
 }
 
+// The contents of array i.
+std::vector<std::uint32_t> array_contents(std::size_t i)
+{
+    std::vector<std::uint32_t> words(kArrays[i].bytes() / 4);
+    std::mt19937 rng(static_cast<std::uint32_t>(100 + i));
+    for (std::uint32_t &w : words) w = rng();
+    return words;
+}
+
+// To (upload) or from a native array.
+bool copy_array(const Cuda &cuda, void *array, const ArrayCase &a, std::uint32_t *host, bool upload)
+{
+    Copy3D copy;
+    Copy3DSide &memory = upload ? copy.source : copy.destination, &there = upload ? copy.destination : copy.source;
+    memory.type = 1; // CU_MEMORYTYPE_HOST
+    memory.host = host;
+    memory.pitch = a.row_bytes();
+    memory.height = a.height;
+    there.type = 3; // CU_MEMORYTYPE_ARRAY
+    there.array = array;
+    copy.width_bytes = a.row_bytes();
+    copy.height = a.height;
+    copy.depth = std::max(a.depth, 1u);
+    return cuda.cuMemcpy3D(&copy) == 0;
+}
+
 bool needs_64_bit(const Variant &v) { return std::strstr(v.text, "%w") != nullptr; }
 
 std::string make_ptx(const Variant &v)
 {
-    std::string body = ".version 4.1\n.target sm_52\n";
-    body += k64Bit ? ".address_size 64\n.visible .entry k(.param .u64 pin, .param .u64 pout, .param .u64 ptexf, .param .u64 ptexi)\n{\n"
+    std::string body = ".version 4.1\n.target sm_52\n", array_parameters;
+    for (const char *kind : {"t_", "s_"})
+        for (const ArrayCase &a : kArrays) array_parameters += std::string(", .param .u64 ") + kind + a.name;
+    body += k64Bit ? ".address_size 64\n.visible .entry k(.param .u64 pin, .param .u64 pout, .param .u64 ptexf, .param .u64 ptexi" +
+                         array_parameters + ")\n{\n"
                    : ".address_size 32\n.visible .entry k(.param .u32 pin, .param .u32 pout)\n{\n";
-    body += ".reg .u32 %r<16>;\n.reg .f32 %f<8>;\n.reg .u32 %i<8>;\n.reg .u16 %h<8>;\n"
+    body += ".reg .u32 %r<32>;\n.reg .f32 %f<8>;\n.reg .u32 %i<8>;\n.reg .u16 %h<8>;\n"
             ".reg .u64 %l<8>;\n.reg .pred %p<8>;\n";
     if (std::strstr(v.text, "%d1")) body += ".reg .f64 %d<8>;\n";
     if (k64Bit) body += ".reg .u64 %w<16>;\n";
@@ -825,10 +958,43 @@ int main(int argc, char **argv)
             }
         }
     }
-    // Vulkan layout: input at heap offset 0, output after it.
+    void *native_arrays[kArrayCount] = {};
+    std::uint64_t native_objects[2 * kArrayCount] = {}; // textures, then surfaces
+    if (!cpu_reference && k64Bit) {
+        for (std::size_t i = 0; i < kArrayCount; ++i) {
+            const ArrayCase &a = kArrays[i];
+            const ArrayDescriptor descriptor{a.width, a.height, a.depth, a.format, a.channels, 2 /* CUDA_ARRAY3D_SURFACE_LDST */};
+            TextureDescription description;
+            for (int d = 0; d < 3; ++d) description.words[d] = 3; // CU_TR_ADDRESS_MODE_BORDER
+            description.words[4] = a.format == kFormatUint32 ? 1 : 0; // CU_TRSF_READ_AS_INTEGER
+            ArrayResource resource;
+            if (cuda.cuArray3DCreate(&native_arrays[i], &descriptor) != 0) {
+                std::fprintf(stderr, "cuArray3DCreate failed\n");
+                return 2;
+            }
+            resource.array = native_arrays[i];
+            if (cuda.cuTexObjectCreate(&native_objects[i], &resource, &description, nullptr) != 0 ||
+                cuda.cuSurfObjectCreate(&native_objects[kArrayCount + i], &resource) != 0) {
+                std::fprintf(stderr, "cannot create objects for array %s\n", a.name);
+                return 2;
+            }
+        }
+    }
+    // Vulkan layout: input at heap offset 0, output after it, then the arrays.
     const std::uint32_t base = 0x10000;
+    std::size_t heap_bytes = (bytes * 2 + pxvk::ptx::kArrayAlignment - 1) / pxvk::ptx::kArrayAlignment * pxvk::ptx::kArrayAlignment;
+    std::size_t array_offsets[kArrayCount];
+    std::uint64_t objects[2 * kArrayCount];
+    for (std::size_t i = 0; i < kArrayCount; ++i) {
+        const ArrayCase &a = kArrays[i];
+        array_offsets[i] = heap_bytes;
+        objects[i] = objects[kArrayCount + i] =
+            pxvk::ptx::array_object(static_cast<std::uint32_t>(base + heap_bytes), a.width, a.height,
+                                    std::max(a.depth, 1u), a.half(), a.channels);
+        heap_bytes += (a.bytes() + pxvk::ptx::kArrayAlignment - 1) / pxvk::ptx::kArrayAlignment * pxvk::ptx::kArrayAlignment;
+    }
     device.set_heap_base(base);
-    device.ensure_heap(bytes * 2, error);
+    device.ensure_heap(heap_bytes, error);
 
     int failed_variants = 0;
     std::uint32_t seed = 1;
@@ -858,10 +1024,16 @@ int main(int argc, char **argv)
                 continue;
             }
             cuda.cuMemcpyHtoD(native_in, input.data(), bytes);
-            void *params[] = {&native_in, &native_out, &native_textures[0], &native_textures[1]};
+            void *params[4 + 2 * kArrayCount] = {&native_in, &native_out, &native_textures[0], &native_textures[1]};
+            for (std::size_t i = 0; i < 2 * kArrayCount; ++i) params[4 + i] = &native_objects[i];
+            for (std::size_t i = 0; uses_arrays(v) && i < kArrayCount; ++i) {
+                std::vector<std::uint32_t> contents = array_contents(i);
+                copy_array(cuda, native_arrays[i], kArrays[i], contents.data(), true);
+            }
             cuda.cuLaunchKernel(function, static_cast<unsigned>(count / block), 1, 1, block, 1, 1, 0, nullptr, params,
                                 nullptr);
-            cuda.cuCtxSynchronize();
+            if (const int result = cuda.cuCtxSynchronize(); result != 0)
+                std::printf("%-40s native launch failed: %d\n", v.text, result);
             cuda.cuMemcpyDtoH(native.data(), native_out, bytes);
             cuda.cuModuleUnload(module);
         }
@@ -872,9 +1044,13 @@ int main(int argc, char **argv)
             auto *shader = device.create_shader(kernel.spirv, kernel.info.launch_block_bytes,
                                                 kernel.info.warp_synchronous, false, error);
             const std::uint32_t launch_params[2] = {base, static_cast<std::uint32_t>(base + bytes)};
-            const std::uint64_t launch_params64[4] = {
+            std::uint64_t launch_params64[4 + 2 * kArrayCount] = {
                 base, base + bytes, pxvk::ptx::texture_object(base, static_cast<std::uint32_t>(count), 4),
                 pxvk::ptx::texture_object(base, static_cast<std::uint32_t>(count * 4), 1)};
+            std::copy(std::begin(objects), std::end(objects), launch_params64 + 4);
+            for (std::size_t i = 0; uses_arrays(v) && i < kArrayCount; ++i)
+                if (!device.upload(array_offsets[i], array_contents(i).data(), kArrays[i].bytes(), error))
+                    throw std::runtime_error(error);
             std::vector<std::uint8_t> launch(kernel.info.launch_block_bytes, 0);
             if (k64Bit) std::memcpy(launch.data(), launch_params64, sizeof(launch_params64));
             else std::memcpy(launch.data(), launch_params, sizeof(launch_params));
@@ -913,6 +1089,25 @@ int main(int argc, char **argv)
                 const std::uint32_t *in = &input[r * 4];
                 std::snprintf(text, sizeof(text), "\n      in=%08x %08x %08x %s=%08x:%08x pxvk=%08x:%08x",
                               in[0], in[1], in[2], cpu_reference ? "cpu" : "native", n[0], n[1], g[0], g[1]);
+                example += text;
+            }
+        }
+        for (std::size_t i = 0; uses_arrays(v) && !cpu_reference && i < kArrayCount; ++i) {
+            const std::size_t words = kArrays[i].bytes() / 4;
+            std::vector<std::uint32_t> ours(words), theirs(words);
+            if (!copy_array(cuda, native_arrays[i], kArrays[i], theirs.data(), false) ||
+                !device.download(ours.data(), array_offsets[i], kArrays[i].bytes(), error)) {
+                ++mismatches;
+                example += "\n      cannot read array " + std::string(kArrays[i].name);
+                continue;
+            }
+            for (std::size_t w = 0; w < words; ++w) {
+                if (ours[w] == theirs[w]) continue;
+                ++mismatches;
+                if (example.size() >= 400) continue;
+                char text[160];
+                std::snprintf(text, sizeof(text), "\n      array %s word %zu: native=%08x pxvk=%08x", kArrays[i].name, w,
+                              theirs[w], ours[w]);
                 example += text;
             }
         }

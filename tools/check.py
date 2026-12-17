@@ -79,13 +79,13 @@ def run_opcheck(opcheck, flags, label, devices, failures):
         # square roots are not correctly rounded in Vulkan; on NVIDIA,
         # instructions without .ftz flush denormals and the driver's
         # OpSRem is wrong for negative operands. On other hardware the
-        # approximation units (rcp/rsqrt/sqrt and div.full/div.approx
-        # built on rcp) differ by a few ULP, and the native float atomic
+        # approximation units (rcp/rsqrt/sqrt/ex2/lg2 and div.full/div.approx
+        # built on rcp) differ by a few ULP (lg2 by more near log2(1) = 0), and the native float atomic
         # of newer Intel iGPUs keeps a subnormal in memory.
         nvidia = "NVIDIA" in r.stdout.splitlines()[0]
         rounding = ("div.rn.f32", "rcp.rn.f32", "sqrt.rn.f32")
-        allowed = rounding + (("add.f32", "mul.f32", "rem.s32") if nvidia else (
-            "div.full", "div.approx", "rcp.approx", "rsqrt.approx", "sqrt.approx",
+        allowed = rounding + (("add.f32", "mul.f32", "ex2.approx.f32", "lg2.approx.f32", "rem.s32") if nvidia else (
+            "div.full", "div.approx", "rcp.approx", "rsqrt.approx", "sqrt.approx", "ex2.approx", "lg2.approx",
             "st.global.f32 [%r8+12], {a}; atom.global.add.f32",
             "st.global.f32 [%r8+12], {a}; red.global.add.f32"))
         # The driver for RTX 50 cards cannot compile 32-bit red.*.add.f32

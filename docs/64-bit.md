@@ -16,7 +16,7 @@ at a time: the paper debris first, then the smoke.
 | zlib-compressed PTX (FleX) | done |
 | 64-bit `nvcuda.dll`, NVAPI replacement and `pxvk-launch` | built, and tested outside the game with its CUDA runtime |
 | Paper debris in the game | runs through the benchmark on an RTX 5070 Laptop and its Intel iGPU; looked right by eye on NVIDIA; not tried on AMD |
-| 3D textures and surfaces (smoke) | not started |
+| 3D textures and surfaces (smoke) | the compiler has them, and they are the same as native in tests; the runtime does not |
 | Direct3D 11 sharing (smoke) | not started, last |
 
 Arkham Knight is the first 64-bit game to run on pxvk (December 2026).
@@ -177,6 +177,33 @@ instead, which `pxvk-replay` replaces. Native handles are small integers (1,
 2, ...), so it only replaces values the kernel loads as 64-bit integers from
 its parameters or a module global (FleX's `gParams`).
 
+### CUDA arrays
+
+An array (`cuArray3DCreate`) will be an allocation in the heap holding its rows
+without padding, not a Vulkan image. Every sampler the game sets up reads the
+element that contains the point and gives zero outside the array, so a fetch is
+a bounds check and a load, and a surface access is the same with the x
+coordinate in bytes. Elements are written by one instruction type and read by
+the other without a conversion (`TurbulenceFS` stores four packed half floats
+as `.b64`), which images would need format reinterpretation for.
+
+A texture or surface object on an array is a 64-bit value again
+(`array_object` in `src/ptx/compiler.h`): address, format, components, width,
+height and depth, so that a fetch looks nothing up. That limits arrays to
+2047x2047x1023 elements; the game's largest is 128x128x64. `.texref`s bound to
+an array pass the same value in the launch block.
+
+Supported are 32-bit integers, floats and half floats with one, two or four
+components, `tex.2d` and `tex.3d` with float coordinates, and `suld.b` and
+`sust.b` in 2D and 3D, of 32 bits or more. There is no
+support for filtering, other address modes, normalized coordinates, layers,
+mipmaps, 8-bit and 16-bit integer formats, or surface references.
+
+Native behaviour that `pxvk-opcheck` checks: missing components read as 0, a
+NaN coordinate is 0, and `sust.b...zero` outside the array is dropped. Halves
+are converted by `UnpackHalf2x16`, exact on both GPUs, and `cvt.rn.f16.f32` on
+the bits, as Vulkan leaves the rounding of `PackHalf2x16` to the driver.
+
 ### Threads that return before a barrier
 
 FleX's `CalculateBounds` returns at once on threads past the last particle,
@@ -275,6 +302,15 @@ with kernels of its own. It returns the same codes and results as native on both
 GPUs, with the game's runtime and the PhysX System Software's four, and is part
 of the regression check.
 
+CUDA arrays, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
+
+- `pxvk-opcheck` runs 28 variants with 2D and 3D arrays and compares the results
+  and the arrays afterwards with the native driver: all are exact on both
+  GPUs, with and without `shaderInt64`.
+- All 36 TurbulenceFS kernels the trace launched compile and pass `spirv-val`
+  with and without `shaderInt64`. Of the module's 105, two do not compile, for
+  `.f64` copies; the trace launched neither.
+
 The compiler, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 
 - All 22 debris kernels, and the 32 of PhysX 3 GPU and APEX Particles the
@@ -321,7 +357,8 @@ over many launches, and everything the runtime does, only show in the game.
 4. 64-bit runtime: `nvcuda.dll`, the NVAPI replacement and `pxvk-launch.exe`,
    and what `cudart64_55.dll` asks of the driver. Done.
 5. The paper debris in the game, on NVIDIA and then Intel and AMD.
-6. The smoke: 3D arrays and surfaces.
+6. The smoke: 3D arrays and surfaces in the compiler (done) and runtime, then
+   its launches captured natively and compared in `pxvk-replay`.
 7. Direct3D 11 sharing, which only the smoke uses, last.
 
 ## Tracing a 64-bit game

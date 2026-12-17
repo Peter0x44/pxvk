@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <tuple>
 
 namespace pxvk::ptx {
 namespace {
@@ -298,7 +299,7 @@ private:
                 if (s.is_label) continue;
                 const Instruction &in = s.inst;
                 if (in.operands.empty() || in.op == "st" || in.op == "bra" || in.op == "red" || in.op == "bar" ||
-                    in.op == "ret" || in.op == "membar")
+                    in.op == "ret" || in.op == "membar" || in.op == "sust")
                     continue;
                 const Operand &dst = in.operands[0];
                 bool safe = false;
@@ -388,7 +389,7 @@ private:
             if (s.is_label) continue;
             const Instruction &in = s.inst;
             const bool has_destination = in.op != "st" && in.op != "bra" && in.op != "red" &&
-                                         in.op != "bar" && in.op != "ret" && in.op != "membar";
+                                         in.op != "bar" && in.op != "ret" && in.op != "membar" && in.op != "sust";
             for (std::size_t i = 0; i < in.operands.size(); ++i) {
                 const Operand &o = in.operands[i];
                 if (i == 0 && has_destination) {
@@ -1413,8 +1414,179 @@ private:
         return in.op == "st" && in.has("volatile") && access_space(in, in.operands[0]) == Space::shared;
     }
 
+    // ---- arrays -----------------------------------------------------------------
+    // The halves of a texture or surface object held in a register.
+    std::pair<std::uint32_t, std::uint32_t> object_halves(const Operand &ref, int line)
+    {
+        const std::uint32_t u32 = b_.t_u32();
+        if (ref.kind == Operand::Kind::vector) // split by narrow_int64
+            return {operand(ref.elems[0], Type{'u', 32}, line), operand(ref.elems[1], Type{'u', 32}, line)};
+        const std::uint32_t handle = operand(ref, Type{'u', 64}, line);
+        return {b_.value(SpvOpUConvert, u32, {handle}),
+                b_.value(SpvOpUConvert, u32, {b_.value(SpvOpShiftRightLogical, b_.t_u64(), {handle, b_.u32(32)})})};
+    }
+
+    // An array_object() of compiler.h, decoded.
+    struct Array {
+        std::uint32_t base, shift, format; // address, log2 of element bytes, low byte of the object
+        std::uint32_t size[3];
+    };
+
+    Array array(std::uint32_t low, std::uint32_t high)
+    {
+        const std::uint32_t u32 = b_.t_u32();
+        Array a;
+        a.base = b_.value(SpvOpBitwiseAnd, u32, {low, b_.u32(~(kArrayAlignment - 1u))});
+        a.shift = b_.value(SpvOpBitwiseAnd, u32, {low, b_.u32(7)});
+        a.format = low;
+        a.size[0] = b_.value(SpvOpBitwiseAnd, u32, {high, b_.u32(0x7ff)});
+        a.size[1] = b_.value(SpvOpBitwiseAnd, u32, {b_.value(SpvOpShiftRightLogical, u32, {high, b_.u32(11)}), b_.u32(0x7ff)});
+        a.size[2] = b_.value(SpvOpShiftRightLogical, u32, {high, b_.u32(22)});
+        return a;
+    }
+
+    // Byte address of row y of slice z.
+    std::uint32_t array_row(const Array &a, std::uint32_t y, std::uint32_t z)
+    {
+        const std::uint32_t u32 = b_.t_u32();
+        const std::uint32_t row = z == 0 ? y : b_.value(SpvOpIAdd, u32, {b_.value(SpvOpIMul, u32, {z, a.size[1]}), y});
+        return b_.value(SpvOpIAdd, u32,
+            {a.base, b_.value(SpvOpShiftLeftLogical, u32, {b_.value(SpvOpIMul, u32, {row, a.size[0]}), a.shift})});
+    }
+
+    // 2 or 3 for .2d and .3d, whose coordinates are {x, y} and {x, y, z, _}.
+    int array_dimensions(const Instruction &in, const Operand &src)
+    {
+        const int dimensions = in.has("2d") ? 2 : in.has("3d") ? 3 : 0;
+        if (dimensions == 0) throw Error("unsupported geometry " + in.text(), in.line);
+        if (src.elems.size() != 2 || src.elems[1].kind != Operand::Kind::vector ||
+            src.elems[1].elems.size() != (dimensions == 2 ? 2u : 4u))
+            throw Error("unsupported coordinates " + in.text(), in.line);
+        return dimensions;
+    }
+
+    // tex.2d/3d.v4.dtype.f32 {d0,d1,d2,d3}, [texture, {x, y, z, _}]: the
+    // element that contains the point, or 0 outside the array.
+    void lower_array_texture(const Instruction &in)
+    {
+        const auto [dtype, ctype] = two_types(in);
+        if (!in.has("v4") || in.operands.size() != 2 || ctype.kind != 'f' || ctype.bits != 32 || dtype.bits != 32)
+            throw Error("unsupported texture instruction " + in.text(), in.line);
+        const Operand &src = in.operands[1];
+        const int dimensions = array_dimensions(in, src);
+        const std::uint32_t u32 = b_.t_u32(), f32 = b_.t_f32(), boolean = b_.t_bool();
+        std::uint32_t low, high;
+        if (src.elems[0].kind == Operand::Kind::symbol) {
+            const auto found = texture_index_.find(src.elems[0].name);
+            if (found == texture_index_.end()) throw Error("unknown texture " + src.elems[0].name, in.line);
+            const std::uint32_t entry = info_.texture_table_offset + found->second * kTextureEntryBytes;
+            low = launch_word(entry);
+            high = launch_word(entry + 4);
+        } else {
+            std::tie(low, high) = object_halves(src.elems[0], in.line);
+        }
+        const Array a = array(low, high);
+
+        std::uint32_t inside = 0, at[3] = {};
+        for (int i = 0; i < dimensions; ++i) {
+            std::uint32_t x = operand(src.elems[1].elems[static_cast<std::size_t>(i)], Type{'f', 32}, in.line);
+            // NaN reads coordinate 0.
+            x = b_.value(SpvOpSelect, f32, {b_.value(SpvOpIsNan, boolean, {x}), b_.f32_bits(0), x});
+            // The upper limit only keeps the conversion defined.
+            const std::uint32_t valid = b_.value(SpvOpLogicalAnd, boolean,
+                {b_.value(SpvOpFOrdGreaterThanEqual, boolean, {x, b_.f32_bits(0)}),
+                 b_.value(SpvOpFOrdLessThan, boolean, {x, b_.f32_bits(0x45800000u)})}); // 4096
+            at[i] = b_.value(SpvOpConvertFToU, u32, {b_.value(SpvOpSelect, f32, {valid, x, b_.f32_bits(0)})});
+            const std::uint32_t in_range = b_.value(SpvOpLogicalAnd, boolean,
+                {valid, b_.value(SpvOpULessThan, boolean, {at[i], a.size[i]})});
+            inside = i == 0 ? in_range : b_.value(SpvOpLogicalAnd, boolean, {inside, in_range});
+        }
+        const std::uint32_t element = b_.value(SpvOpIAdd, u32,
+            {array_row(a, at[1], at[2]), b_.value(SpvOpShiftLeftLogical, u32, {at[0], a.shift})});
+
+        // Word i of the element, or 0 if it has fewer.
+        const std::uint32_t bytes = b_.value(SpvOpShiftLeftLogical, u32, {b_.u32(1), a.shift});
+        auto word = [&](std::uint32_t i) {
+            const std::uint32_t present = i == 0 ? inside : b_.value(SpvOpLogicalAnd, boolean,
+                {inside, b_.value(SpvOpUGreaterThan, boolean, {bytes, b_.u32(4u * i)})});
+            // Nothing outside the array is read: absent words come from its start.
+            const std::uint32_t from = b_.value(SpvOpSelect, u32, {present, add_offset(element, 4u * i), a.base});
+            return b_.value(SpvOpSelect, u32, {present, load_pointer(u32, heap_pointer(1, Address{from, 0}), false), b_.u32(0)});
+        };
+        const std::uint32_t words[4] = {word(0), word(1), word(2), word(3)};
+        std::uint32_t halves[2] = {}, is_half = 0;
+        if (dtype.kind == 'f') {
+            is_half = b_.value(SpvOpINotEqual, boolean, {b_.value(SpvOpBitwiseAnd, u32, {a.format, b_.u32(8)}), b_.u32(0)});
+            for (int i = 0; i < 2; ++i) halves[i] = b_.ext(b_.t_vec(f32, 2), GLSLstd450UnpackHalf2x16, {words[i]});
+        }
+        const Operand &dst = in.operands[0];
+        for (std::uint32_t c = 0; c < 4 && c < dst.elems.size(); ++c) {
+            std::uint32_t v = words[c];
+            if (dtype.kind == 'f')
+                v = b_.value(SpvOpSelect, f32, {is_half, b_.value(SpvOpCompositeExtract, f32, {halves[c / 2], c % 2}),
+                                                b_.value(SpvOpBitcast, f32, {v})});
+            write(dst.elems[c], v, dtype, in.line);
+        }
+    }
+
+    // suld.b.geom.type.mode {values}, [surface, {x, y, z, _}]
+    // sust.b.geom.type.mode [surface, {x, y, z, _}], {values}
+    // x counts bytes and the elements are not converted. Outside the array
+    // .zero reads 0 and drops stores, .clamp uses the nearest element, and
+    // .trap, which would stop the program, is treated as .zero.
+    void lower_surface(const Instruction &in)
+    {
+        const bool store = in.op == "sust";
+        const Type type = last_type(in);
+        const int count = vector_width(in);
+        if (!in.has("b") || in.operands.size() != 2 || type.bits < 32 || (store && in.mods.empty()))
+            throw Error("unsupported surface instruction " + in.text(), in.line);
+        const Operand &src = in.operands[store ? 0 : 1], &data = in.operands[store ? 1 : 0];
+        const int dimensions = array_dimensions(in, src);
+        if (src.elems[0].kind == Operand::Kind::symbol) throw Error("surface references are unsupported: " + in.text(), in.line);
+        const auto [low, high] = object_halves(src.elems[0], in.line);
+        const Array a = array(low, high);
+        const std::uint32_t u32 = b_.t_u32(), boolean = b_.t_bool();
+        const std::uint32_t bytes = static_cast<std::uint32_t>(type.bits / 8 * count);
+        const bool clamp = in.has("clamp");
+
+        std::uint32_t inside = 0, at[3] = {};
+        for (int i = 0; i < dimensions; ++i) {
+            at[i] = operand(src.elems[1].elems[static_cast<std::size_t>(i)], Type{'s', 32}, in.line);
+            // First coordinate past the last valid one. Rows hold whole
+            // elements, and an access is no wider than an element.
+            std::uint32_t end = i == 0 ? b_.value(SpvOpShiftLeftLogical, u32, {a.size[0], a.shift}) : a.size[i];
+            const std::uint32_t last = b_.value(SpvOpISub, u32, {end, b_.u32(i == 0 ? bytes : 1u)});
+            if (clamp) at[i] = b_.ext(u32, GLSLstd450SClamp, {at[i], b_.u32(0), last});
+            if (i == 0) at[0] = b_.value(SpvOpBitwiseAnd, u32, {at[0], b_.u32(~3u)});
+            const std::uint32_t in_range = b_.value(SpvOpULessThanEqual, boolean, {at[i], last});
+            inside = i == 0 ? in_range : b_.value(SpvOpLogicalAnd, boolean, {inside, in_range});
+        }
+        const std::uint32_t address = b_.value(SpvOpIAdd, u32, {array_row(a, at[1], at[2]), at[0]});
+        note_space(Space::global, false);
+        if (store) {
+            const std::vector<std::uint32_t> words = elements_to_words(read_elements(data, type, in.line), type);
+            const std::uint32_t then_label = b_.id(), merge = b_.id();
+            b_.op(SpvOpSelectionMerge, {merge, SpvSelectionControlMaskNone});
+            b_.branch_conditional(inside, then_label, merge);
+            b_.label(then_label);
+            for (std::size_t i = 0; i < words.size(); ++i)
+                store_pointer(heap_pointer(1, Address{address, static_cast<std::uint32_t>(4 * i)}), words[i], false);
+            b_.branch(merge);
+            b_.label(merge);
+            return;
+        }
+        const std::uint32_t from = b_.value(SpvOpSelect, u32, {inside, address, a.base});
+        std::vector<std::uint32_t> words;
+        for (std::uint32_t i = 0; i < bytes / 4; ++i)
+            words.push_back(b_.value(SpvOpSelect, u32,
+                {inside, load_pointer(u32, heap_pointer(1, Address{from, 4 * i}), false), b_.u32(0)}));
+        write_elements(data, words_to_elements(words, type, count), type, in.line);
+    }
+
     void lower_texture(const Instruction &in)
     {
+        if (!in.has("1d")) return lower_array_texture(in);
         // tex.1d.v4.dtype.s32 {d0,d1,d2,d3}, [texref, {coord}]
         if (!in.has("1d") || !in.has("v4") || in.operands.size() != 2)
             throw Error("unsupported texture instruction " + in.text(), in.line);
@@ -1437,14 +1609,7 @@ private:
         } else {
             // A texture object: see texture_object() in compiler.h.
             std::uint32_t high;
-            if (ref.kind == Operand::Kind::vector) { // split by narrow_int64
-                base = operand(ref.elems[0], Type{'u', 32}, in.line);
-                high = operand(ref.elems[1], Type{'u', 32}, in.line);
-            } else {
-                const std::uint32_t handle = operand(ref, Type{'u', 64}, in.line);
-                base = b_.value(SpvOpUConvert, u32, {handle});
-                high = b_.value(SpvOpUConvert, u32, {b_.value(SpvOpShiftRightLogical, b_.t_u64(), {handle, b_.u32(32)})});
-            }
+            std::tie(base, high) = object_halves(ref, in.line);
             count = b_.value(SpvOpBitwiseAnd, u32, {high, b_.u32(0x3fffffffu)});
             comps = b_.value(SpvOpIAdd, u32, {b_.value(SpvOpShiftRightLogical, u32, {high, b_.u32(30)}), b_.u32(1)});
         }
@@ -1781,6 +1946,7 @@ private:
         if (op == "ld") return lower_load(in);
         if (op == "st") return lower_store(in);
         if (op == "tex") return lower_texture(in);
+        if (op == "suld" || op == "sust") return lower_surface(in);
         if (op == "bar") {
             if (!(in.has("sync") || in.mods.empty()) || in.operands.size() != 1 ||
                 in.operands[0].kind != Operand::Kind::imm || in.operands[0].imm != 0)
@@ -2109,6 +2275,29 @@ private:
         write(in.operands[0], p, Type{'p', 1}, in.line);
     }
 
+    // The half float nearest to a float, ties to even. On the bits, because
+    // Vulkan leaves the rounding of PackHalf2x16 to the driver.
+    std::uint32_t half_from_float(std::uint32_t value)
+    {
+        const std::uint32_t u32 = b_.t_u32(), boolean = b_.t_bool();
+        const std::uint32_t bits = b_.value(SpvOpBitcast, u32, {value});
+        const std::uint32_t sign = b_.value(SpvOpBitwiseAnd, u32, {b_.value(SpvOpShiftRightLogical, u32, {bits, b_.u32(16)}), b_.u32(0x8000)});
+        const std::uint32_t magnitude = b_.value(SpvOpBitwiseAnd, u32, {bits, b_.u32(0x7fffffffu)});
+        // Normal: rebias the exponent and round off 13 bits.
+        const std::uint32_t rebased = b_.value(SpvOpISub, u32, {magnitude, b_.u32(0x38000000u)});
+        const std::uint32_t odd = b_.value(SpvOpBitwiseAnd, u32, {b_.value(SpvOpShiftRightLogical, u32, {rebased, b_.u32(13)}), b_.u32(1)});
+        std::uint32_t r = b_.value(SpvOpShiftRightLogical, u32,
+            {b_.value(SpvOpIAdd, u32, {b_.value(SpvOpIAdd, u32, {rebased, b_.u32(0xfff)}), odd}), b_.u32(13)});
+        // Below 2^-14: adding 0.5 rounds to a multiple of 2^-24.
+        const std::uint32_t sum = b_.value(SpvOpFAdd, b_.t_f32(), {b_.value(SpvOpBitcast, b_.t_f32(), {magnitude}), b_.f32_bits(0x3f000000u)});
+        b_.decorate(sum, SpvDecorationNoContraction);
+        const std::uint32_t small = b_.value(SpvOpISub, u32, {b_.value(SpvOpBitcast, u32, {sum}), b_.u32(0x3f000000u)});
+        r = b_.value(SpvOpSelect, u32, {b_.value(SpvOpULessThan, boolean, {magnitude, b_.u32(0x38800000u)}), small, r});
+        r = b_.value(SpvOpSelect, u32, {b_.value(SpvOpUGreaterThanEqual, boolean, {magnitude, b_.u32(0x477ff000u)}), b_.u32(0x7c00), r});
+        r = b_.value(SpvOpBitwiseOr, u32, {r, sign});
+        return b_.value(SpvOpSelect, u32, {b_.value(SpvOpUGreaterThan, boolean, {magnitude, b_.u32(0x7f800000u)}), b_.u32(0x7fff), r});
+    }
+
     void lower_cvt(const Instruction &in)
     {
         const auto [dst, src] = two_types(in);
@@ -2121,6 +2310,8 @@ private:
         if (sat && !(dst.kind == 'f' && src.kind == 'f')) throw Error("cvt.sat is unsupported", line);
         const bool ftz = in.has("ftz") && emulate_ftz_;
         if (dst.kind == 'f' && src.kind == 'f') {
+            if (dst.bits == 16 && src.bits == 32 && rounding == "rn" && !sat)
+                return write(in.operands[0], half_from_float(operand(in.operands[1], src, line)), Type{'b', 16}, line);
             if (dst.bits != 32 || src.bits != 32) throw Error("only f32 cvt is supported", line);
             std::uint32_t v = operand(in.operands[1], src, line);
             if (ftz) v = flush(v);

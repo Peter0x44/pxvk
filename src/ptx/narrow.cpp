@@ -195,6 +195,12 @@ private:
                     changed |= demand(in.operands[1].elems[0]);
                     continue;
                 }
+                if (in.op == "suld" || in.op == "sust") { // so does a surface object
+                    const bool store = in.op == "sust";
+                    changed |= demand(in.operands[store ? 0 : 1].elems[0]);
+                    if (store && is_int64(type.type)) changed |= demand(in.operands[1]);
+                    continue;
+                }
                 if (in.op == "cvt") {
                     const LastType to = cvt_destination(in);
                     if (is_int64(type.type) &&
@@ -311,7 +317,7 @@ private:
                 // cvt.u64.u32 becomes cvt.u32.u32, cvt.s64.s16 cvt.s32.s16.
                 in.mods[to.index] = name32(to.type);
             }
-        } else if (in.op == "ld" && is_int64(type.type) && !full_destination(in)) {
+        } else if ((in.op == "ld" || in.op == "suld") && is_int64(type.type) && !full_destination(in)) {
             return load_low_halves(in, type);
         } else if (in.op == "mov" && in.operands[0].kind == Kind::vector) {
             if (in.operands[0].elems.size() == 2 && is_sink(in.operands[0].elems[1])) {
@@ -530,6 +536,25 @@ private:
         if (op == "tex") {
             Operand &handle = in.operands[1].elems[0];
             if (is_full(handle)) handle = vector_operand({reg_operand(low_name(handle.name)), reg_operand(high_name(handle.name))});
+        }
+        if (op == "suld" || op == "sust") {
+            const std::size_t surface = op == "sust" ? 0 : 1, data = 1 - surface;
+            Operand &handle = in.operands[surface].elems[0];
+            if (is_full(handle)) handle = vector_operand({reg_operand(low_name(handle.name)), reg_operand(high_name(handle.name))});
+            if (!int64) return push(std::move(in));
+            std::vector<Operand> words;
+            for (const Operand &e : in.operands[data].kind == Kind::vector ? in.operands[data].elems
+                                                                           : std::vector<Operand>{in.operands[data]}) {
+                if (op == "suld" && !is_full(e)) {
+                    words.push_back(e);
+                    words.push_back(sink_operand());
+                } else {
+                    const Pair value = halves(e);
+                    words.push_back(value.lo);
+                    words.push_back(value.hi);
+                }
+            }
+            return load_store_words(std::move(in), type, std::move(words), data);
         }
         if (op == "st" && int64) {
             std::vector<Operand> words;

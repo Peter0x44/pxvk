@@ -23,6 +23,8 @@ allows these and fails on any other.
 | `rcp.rn.f32`, `sqrt.rn.f32` | differ | ≤ 1 ULP | the same |
 | `rem.s32` | differs | exact | [NVIDIA's `OpSRem`](#rems32-on-nvidia) |
 | `div.full`, `div.approx`, `rcp`/`rsqrt`/`sqrt.approx` | exact | ≤ 2 ULP | [approximation units](#approximation-units-outside-nvidia) |
+| `ex2.approx.ftz`, `lg2.approx.ftz` | exact | ≤ 2 ULP, `lg2` more near 1 | the same |
+| `ex2.approx`, `lg2.approx` (no `.ftz`) | differ | as with `.ftz` | the same, plus denormals on NVIDIA |
 | `atom.global.add.f32`, `red.global.add.f32` (64-bit) | exact | differs | [float atomics](#float-atomics-and-subnormals) |
 | the two `red.add.f32` variants (32-bit) | native JIT failed | native JIT failed | not a pxvk difference: driver 621.01 cannot compile 32-bit `red.add.f32` for sm_120 (PhysX uses only the `atom` forms); `check.py` only runs opcheck on older NVIDIA cards, where they compile |
 
@@ -30,7 +32,7 @@ allows these and fails on any other.
 
 **What differs.** f32 instructions without `.ftz` flush denormal (subnormal)
 inputs and results to zero, where CUDA keeps them. On the RTX 5070 opcheck
-shows it in `add`, `mul`, `div.rn`, `rcp.rn` and `sqrt.rn`. Against a GTX
+shows it in `add`, `mul`, `div.rn`, `rcp.rn`, `sqrt.rn`, `ex2` and `lg2`. Against a GTX
 1650 (driver 581.29), PR #2 also reported `sub`, `fma`, `neg`, `abs`,
 `setp.eq`/`setp.lt`, and `rcp`/`sqrt`/`rsqrt.approx`. The effect is
 largest where a denormal changes the result's magnitude:
@@ -120,10 +122,17 @@ reaches. opcheck's `rem.s32` variant shows when NVIDIA fixes it.
 
 On non-NVIDIA GPUs `rcp`/`rsqrt`/`sqrt.approx` and `div.full`/`div.approx`
 (built on `rcp`) differ from NVIDIA hardware by 1–2 ULP; iterative solvers
-amplify this into small numerical drift. These are the hardware's own
+amplify this into small numerical drift. `ex2.approx` and `lg2.approx`, which
+become Vulkan's `Exp2` and `Log2`, also differ by up to 2 ULP on Intel. Near
+`lg2(1) = 0` the difference is many ULP of a tiny result (3,373 in one opcheck
+run), but at most 1.8e-7 in absolute terms. These are the hardware's own
 approximations: matching NVIDIA's bit for bit would mean emulating its
 units. `check.py` tolerates them in opcheck and grades replays on other
 vendors with a tolerance.
+
+On NVIDIA `ex2.approx.ftz` and `lg2.approx.ftz` are exact. Without `.ftz`
+they differ only in [denormals](#denormals-on-nvidia): `lg2` of one is -infinity
+instead of between -126 and -149, and an `ex2` result below 2^-126 is 0.
 
 ## Float atomics and subnormals
 

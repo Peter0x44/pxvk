@@ -184,8 +184,13 @@ A self-contained library (no Windows, CUDA or Vulkan dependencies).
   - A texture object on linear memory is a 64-bit value holding the address,
     element count and components, so fetches through one read no table
     (`cuTexObjectCreate` in `runtime.cpp`).
+  - CUDA arrays are plain rows in the heap, and texture and surface objects on
+    them are 64-bit values holding address, format and size (`array_object`
+    in `src/ptx/compiler.h`; the runtime does not create them yet), so
+    `tex.2d`, `tex.3d`, `suld.b` and `sust.b` are
+    bounds checks and heap accesses ([`64-bit.md`](64-bit.md)).
   - `.surfref` declarations parse (APEX's IOFX declares four and never uses
-    them); surface instructions are unsupported.
+    them); surface instructions work only through surface objects.
 
 ### Fallbacks for limited devices
 
@@ -243,8 +248,9 @@ Shared memory is Workgroup memory when it fits the device; otherwise (Intel
 iGPUs have 32 KiB, PhysX cloth needs 42 KiB) a variant places it in a
 per-workgroup slice of the scratch buffer.
 
-Textures are PhysX's `tex1Dfetch` on linear memory: the fetch is a bounds
-checked heap load using the binding table in the launch block.
+Texture references are mostly PhysX's `tex1Dfetch` on linear memory: the fetch
+is a bounds checked heap load using the binding table in the launch block. A
+reference bound to a CUDA array has the array's object value there instead.
 
 ## Vulkan backend (`src/vk`)
 
