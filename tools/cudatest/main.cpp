@@ -55,9 +55,26 @@ struct ResourceDesc {
 struct TextureDesc {
     int fields[32]; // point filtering and no conversion are all zero
 };
+struct Extent {
+    std::size_t width, height, depth;
+};
+struct Copy3DSide {
+    void *array;
+    Extent position;
+    void *pointer;
+    std::size_t pitch, width, height;
+};
+struct Copy3D {
+    Copy3DSide source, destination;
+    Extent extent; // in elements
+    int kind;
+};
 constexpr int kToDevice = 1, kFromDevice = 2;
-constexpr int kResourceLinear = 2;
-constexpr ChannelDesc kFloat4 = {32, 32, 32, 32, 2};
+constexpr int kResourceArray = 0, kResourceLinear = 2;
+constexpr int kAddressBorder = 3;
+constexpr unsigned kArraySurface = 2; // cudaArraySurfaceLoadStore
+constexpr ChannelDesc kFloat4 = {32, 32, 32, 32, 2}, kUint = {32, 0, 0, 0, 1};
+constexpr Extent kGrid = {6, 5, 4}; // the 3D array
 
 constexpr unsigned kThreads = 64;
 constexpr unsigned kCount = kThreads * 50;
@@ -117,6 +134,31 @@ const char kPtx[] =
     "  tex.1d.v4.f32.s32 {%f0, %f1, %f2, %f3}, [%a1, {%r3}];\n"
     "  cvt.rzi.u32.f32 %r4, %f2;\n"
     "  mul.wide.u32 %a2, %r3, 4; add.s64 %a3, %a0, %a2; st.global.u32 [%a3], %r4;\n"
+    "  ret;\n}\n"
+    // Reads a 3D array through a texture object, from one element outside it
+    // on every side.
+    ".visible .entry sample(.param .u64 p_out, .param .u64 p_grid) {\n"
+    "  .reg .u64 %a<4>; .reg .u32 %r<16>; .reg .f32 %f<4>;\n"
+    "  ld.param.u64 %a0, [p_out]; ld.param.u64 %a1, [p_grid];\n"
+    "  mov.u32 %r0, %ctaid.x; mov.u32 %r1, %ntid.x; mov.u32 %r2, %tid.x;\n"
+    "  mad.lo.u32 %r3, %r0, %r1, %r2;\n"
+    "  rem.u32 %r4, %r3, 8; sub.s32 %r4, %r4, 1; cvt.rn.f32.s32 %f0, %r4;\n"
+    "  div.u32 %r5, %r3, 8; rem.u32 %r5, %r5, 7; sub.s32 %r5, %r5, 1; cvt.rn.f32.s32 %f1, %r5;\n"
+    "  div.u32 %r6, %r3, 56; rem.u32 %r6, %r6, 6; sub.s32 %r6, %r6, 1; cvt.rn.f32.s32 %f2, %r6;\n"
+    "  tex.3d.v4.u32.f32 {%r7, %r8, %r9, %r10}, [%a1, {%f0, %f1, %f2, %f2}];\n"
+    "  mul.wide.u32 %a2, %r3, 4; add.s64 %a3, %a0, %a2; st.global.u32 [%a3], %r7;\n"
+    "  ret;\n}\n"
+    // Adds the thread's number to its element through a surface object. Most
+    // threads are outside the array.
+    ".visible .entry add_number(.param .u64 p_grid) {\n"
+    "  .reg .u64 %a<4>; .reg .u32 %r<16>;\n"
+    "  ld.param.u64 %a1, [p_grid];\n"
+    "  mov.u32 %r0, %ctaid.x; mov.u32 %r1, %ntid.x; mov.u32 %r2, %tid.x;\n"
+    "  mad.lo.u32 %r3, %r0, %r1, %r2;\n"
+    "  rem.u32 %r4, %r3, 6; shl.b32 %r4, %r4, 2; div.u32 %r5, %r3, 6; rem.u32 %r5, %r5, 5; div.u32 %r6, %r3, 30;\n"
+    "  suld.b.3d.b32.zero {%r7}, [%a1, {%r4, %r5, %r6, %r6}];\n"
+    "  add.u32 %r8, %r7, %r3;\n"
+    "  sust.b.3d.b32.zero [%a1, {%r4, %r5, %r6, %r6}], {%r8};\n"
     "  ret;\n}\n"
 #endif
     ;
@@ -199,7 +241,7 @@ int driver_call(const char *name, A... arguments)
 // Their addresses are the runtime's names for the kernels and variables.
 char g_mix, g_table[16], g_total[4];
 #ifdef _WIN64
-char g_fetch;
+char g_fetch, g_sample, g_add_number;
 #endif
 TextureReference g_points;
 
@@ -213,6 +255,8 @@ void register_module(void **module)
     kernel(&g_mix, "mix");
 #ifdef _WIN64
     kernel(&g_fetch, "fetch");
+    kernel(&g_sample, "sample");
+    kernel(&g_add_number, "add_number");
 #endif
     const auto variable = [&](char *host, const char *name, int size, int constant) {
         raw<void>("__cudaRegisterVar", module, host, const_cast<char *>(name), name, 0, size, constant, 0);
@@ -235,6 +279,68 @@ void configure(void *stream)
     if (raw<int>("cudaConfigureCall", Dim3{kCount / kThreads, 1, 1}, Dim3{kThreads, 1, 1}, std::size_t{0}, stream) != 0)
         fail("cudaConfigureCall");
 }
+
+#ifdef _WIN64
+// A 3D array: copied to and from, sampled through a texture object and changed
+// through a surface object, as APEX's TurbulenceFS does with the driver.
+void array_round(void *out)
+{
+    constexpr std::size_t kElements = kGrid.width * kGrid.height * kGrid.depth;
+    std::vector<std::uint32_t> contents(kElements), output(kCount);
+    for (std::size_t i = 0; i < kElements; ++i) contents[i] = static_cast<std::uint32_t>(i * 7919 + 3);
+
+    void *array = nullptr;
+    call("cudaMalloc3DArray", &array, &kUint, kGrid, kArraySurface);
+    if (array == nullptr) return fail("array allocation");
+    const Copy3DSide in_array = {array, {}, nullptr, 0, 0, 0};
+    const Copy3DSide in_memory = {nullptr, {}, contents.data(), kGrid.width * 4, kGrid.width, kGrid.height};
+    Copy3D copy = {in_memory, in_array, kGrid, kToDevice};
+    call("cudaMemcpy3D", &copy);
+
+    ResourceDesc resource{};
+    resource.type = kResourceArray;
+    std::memcpy(&resource.resource, &array, sizeof(array));
+    TextureDesc description{};
+    for (int i = 0; i < 3; ++i) description.fields[i] = kAddressBorder;
+    std::uint64_t texture = 0, surface = 0;
+    call("cudaCreateTextureObject", &texture, &resource, &description, static_cast<void *>(nullptr));
+    call("cudaCreateSurfaceObject", &surface, &resource);
+
+    // Sampled once as copied, and once more after the surface store.
+    for (const char *when : {"after a copy", "after a surface store"}) {
+        configure(nullptr);
+        argument(out, 0);
+        argument(texture, 8);
+        if (raw<int>("cudaLaunch", static_cast<const void *>(&g_sample)) != 0) fail("cudaLaunch sample");
+        call("cudaMemcpy", static_cast<void *>(output.data()), static_cast<const void *>(out), output.size() * 4, kFromDevice);
+        unsigned wrong = 0;
+        for (unsigned i = 0; i < kCount; ++i) {
+            // Unsigned, so that -1 is outside as well.
+            const std::size_t x = i % 8 - std::size_t{1}, y = i / 8 % 7 - std::size_t{1}, z = i / 56 % 6 - std::size_t{1};
+            const bool inside = x < kGrid.width && y < kGrid.height && z < kGrid.depth;
+            wrong += output[i] != (inside ? contents[(z * kGrid.height + y) * kGrid.width + x] : 0);
+        }
+        std::fprintf(g_out, "sample %s: %u of %u words wrong\n", when, wrong, kCount);
+        if (wrong != 0) fail("sample result");
+        if (std::strcmp(when, "after a copy") != 0) break;
+
+        configure(nullptr);
+        argument(surface, 0);
+        if (raw<int>("cudaLaunch", static_cast<const void *>(&g_add_number)) != 0) fail("cudaLaunch add_number");
+        for (std::size_t i = 0; i < kElements; ++i) contents[i] += static_cast<std::uint32_t>(i);
+    }
+
+    std::vector<std::uint32_t> back(kElements);
+    Copy3DSide to_memory = in_memory;
+    to_memory.pointer = back.data();
+    copy = {in_array, to_memory, kGrid, kFromDevice};
+    call("cudaMemcpy3D", &copy);
+    if (back != contents) fail("cudaMemcpy3D from the array");
+    call("cudaDestroySurfaceObject", surface);
+    call("cudaDestroyTextureObject", texture);
+    call("cudaFreeArray", array);
+}
+#endif
 
 // Allocates, uploads, launches, checks and frees, as a frame of a game would.
 void round(const char *title)
@@ -322,6 +428,7 @@ void round(const char *title)
         std::fprintf(g_out, "fetch: %u of %u words wrong\n", wrong, kCount);
         if (wrong != 0) fail("fetch result");
         call("cudaDestroyTextureObject", object);
+        array_round(out);
     }
 #endif
 

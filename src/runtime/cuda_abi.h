@@ -16,6 +16,7 @@ typedef int32_t CUresult;
 typedef int32_t CUdevice;
 typedef uintptr_t CUdeviceptr; /* the width of the process's pointers */
 typedef uint64_t CUtexObject;  /* 64-bit in 32-bit processes too */
+typedef uint64_t CUsurfObject;
 typedef struct CUctx_st *CUcontext;
 typedef struct CUmod_st *CUmodule;
 typedef struct CUfunc_st *CUfunction;
@@ -48,6 +49,51 @@ typedef struct CUdevprop_st {
     int textureAlign;
 } CUdevprop;
 
+typedef struct CUarray_st *CUarray;
+
+/* CUDA_ARRAY_DESCRIPTOR and CUDA_ARRAY3D_DESCRIPTOR. */
+typedef struct PxvkArrayDesc {
+    size_t width, height;
+    CUarray_format format;
+    uint32_t channels;
+} PxvkArrayDesc;
+
+typedef struct PxvkArray3DDesc {
+    size_t width, height, depth;
+    CUarray_format format;
+    uint32_t channels;
+    uint32_t flags;
+} PxvkArray3DDesc;
+
+/* CUDA_MEMCPY2D and CUDA_MEMCPY3D. */
+typedef struct PxvkCopy2DSide {
+    size_t x_bytes, y;
+    int32_t memory_type;
+    void *host;
+    CUdeviceptr device;
+    CUarray array;
+    size_t pitch;
+} PxvkCopy2DSide;
+
+typedef struct PxvkCopy2D {
+    PxvkCopy2DSide source, destination;
+    size_t width_bytes, height;
+} PxvkCopy2D;
+
+typedef struct PxvkCopy3DSide {
+    size_t x_bytes, y, z, lod;
+    int32_t memory_type;
+    void *host;
+    CUdeviceptr device;
+    CUarray array;
+    void *reserved;
+    size_t pitch, height;
+} PxvkCopy3DSide;
+
+typedef struct PxvkCopy3D {
+    PxvkCopy3DSide source, destination;
+    size_t width_bytes, height, depth;
+} PxvkCopy3D;
 
 /* CUDA_RESOURCE_DESC. res is a union; only the members pxvk supports are
    declared. */
@@ -60,6 +106,9 @@ typedef struct PxvkResourceDesc {
             uint32_t channels;
             size_t bytes;
         } linear;
+        struct {
+            CUarray handle;
+        } array;
         int32_t reserved[32];
     } res;
     uint32_t flags;
@@ -85,9 +134,17 @@ typedef struct PxvkResourceViewDesc {
 } PxvkResourceViewDesc;
 
 enum {
+    PXVK_RESOURCE_TYPE_ARRAY = 0,
     PXVK_RESOURCE_TYPE_LINEAR = 2,
+    PXVK_MEMORY_TYPE_HOST = 1,
+    PXVK_MEMORY_TYPE_DEVICE = 2,
+    PXVK_MEMORY_TYPE_ARRAY = 3,
+    PXVK_ADDRESS_MODE_BORDER = 3,
+    PXVK_FILTER_MODE_POINT = 0,
+    PXVK_ARRAY_SURFACE_LDST = 2,
     PXVK_FORMAT_UINT32 = 0x03,
     PXVK_FORMAT_SINT32 = 0x0a,
+    PXVK_FORMAT_HALF = 0x10,
     PXVK_FORMAT_FLOAT = 0x20
 };
 

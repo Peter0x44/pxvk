@@ -100,17 +100,38 @@ private:
 // ---- runtime objects --------------------------------------------------------
 struct Module;
 
+// A CUDA array: rows in the heap, as kernels expect them (ptx::array_object).
+struct Array {
+    std::uint32_t address = 0;
+    PxvkArray3DDesc desc{}; // as given: height is 0 for 1D, depth for 1D and 2D
+
+    std::size_t height() const { return std::max<std::size_t>(desc.height, 1); }
+    std::size_t depth() const { return std::max<std::size_t>(desc.depth, 1); }
+    std::size_t row_bytes() const { return desc.width * desc.channels * (desc.format == PXVK_FORMAT_HALF ? 2 : 4); }
+    std::size_t bytes() const { return row_bytes() * height() * depth(); }
+    std::uint64_t object() const
+    {
+        return ptx::array_object(address, static_cast<std::uint32_t>(desc.width), static_cast<std::uint32_t>(height()),
+                                 static_cast<std::uint32_t>(depth()), desc.format == PXVK_FORMAT_HALF, desc.channels);
+    }
+};
+
 struct TexRef {
     Module *module = nullptr;
     std::string name;
     std::uint32_t address = 0, bytes = 0;
+    Array *array = nullptr; // bound instead of address and bytes
     int format = PXVK_FORMAT_FLOAT;
     int components = 1;
+    int address_mode[3] = {PXVK_ADDRESS_MODE_BORDER, PXVK_ADDRESS_MODE_BORDER, PXVK_ADDRESS_MODE_BORDER};
+    int filter_mode = PXVK_FILTER_MODE_POINT;
+    unsigned flags = 0;
+    bool warned = false; // about modes kernels do not follow
 };
 
-// A .surfref only needs a handle: APEX 1.3's IOFX looks up four after loading
-// its module but no kernel accesses a surface, and binding one
-// (cuSurfRefSetArray) is unsupported.
+// A .surfref only needs a handle: APEX 1.3 looks some up after loading a
+// module, but its kernels reach surfaces only through objects, and binding a
+// reference (cuSurfRefSetArray) is unsupported.
 struct SurfRef {
     Module *module = nullptr;
     std::string name;
@@ -142,9 +163,10 @@ struct Module {
     std::map<std::string, std::unique_ptr<Function>> functions;
 };
 
-// cuTexObjectCreate. The handle itself says what kernels need
-// (ptx::texture_object); this is only for the handle's validity and captures.
-// Two objects on the same memory are the same handle.
+// cuTexObjectCreate and cuSurfObjectCreate. The handle itself says what
+// kernels need (ptx::texture_object, ptx::array_object); this is only for the
+// handle's validity and captures. Two objects on the same memory are the same
+// handle.
 struct TexObject {
     std::uint32_t address = 0, bytes = 0;
     int format = 0, components = 0;
@@ -204,7 +226,8 @@ struct State {
     std::set<Function *> functions;
     std::set<TexRef *> texrefs;
     CUcontext primary_context = nullptr; // see dark_cudart_context
-    std::map<CUtexObject, TexObject> texobjects;
+    std::map<CUtexObject, TexObject> texobjects, surfobjects;
+    std::set<Array *> arrays;
     std::map<char *, HostRegion> host;
     std::set<Context *> contexts;
     std::set<Event *> events;
@@ -764,12 +787,22 @@ unsigned capture_begin(State &s, const Function &f, const std::uint32_t grid[3],
         std::fprintf(meta, "\n");
         for (const auto &g : f.module->globals)
             std::fprintf(meta, "global %s %0*x %u\n", g.first.c_str(), digits, g.second.first, g.second.second);
-        for (const auto &t : f.module->texrefs)
-            std::fprintf(meta, "texref %s %0*x %u %d %d\n", t.first.c_str(), digits, t.second->address, t.second->bytes,
-                         t.second->format, t.second->components);
+        for (const Array *a : s.arrays)
+            std::fprintf(meta, "array %0*x %u %u %u %d %u\n", digits, a->address, static_cast<unsigned>(a->desc.width),
+                         static_cast<unsigned>(a->desc.height), static_cast<unsigned>(a->desc.depth), a->desc.format,
+                         a->desc.channels);
+        for (const auto &t : f.module->texrefs) {
+            const TexRef &ref = *t.second;
+            const Array *a = ref.array;
+            std::fprintf(meta, "texref %s %0*x %u %d %d\n", t.first.c_str(), digits, a ? a->address : ref.address,
+                         a ? static_cast<unsigned>(a->bytes()) : ref.bytes, a ? a->desc.format : ref.format,
+                         a ? static_cast<int>(a->desc.channels) : ref.components);
+        }
         for (const auto &t : s.texobjects)
             std::fprintf(meta, "texobj %016llx %0*x %u %d %d\n", static_cast<unsigned long long>(t.first), digits,
                          t.second.address, t.second.bytes, t.second.format, t.second.components);
+        for (const auto &t : s.surfobjects)
+            std::fprintf(meta, "surfobj %016llx %0*x\n", static_cast<unsigned long long>(t.first), digits, t.second.address);
         for (const auto &u : s.used) std::fprintf(meta, "allocation %0*x %u\n", digits, u.first, u.second);
         std::fclose(meta);
     }
@@ -1531,14 +1564,204 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD32_v2(CUdeviceptr destination, unsign
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemsetD32Async(CUdeviceptr d, unsigned int v, size_t n, CUstream) { return cuMemsetD32_v2(d, v, n); }
 
 // ============================================================================
-// Texture references
+// Arrays
 // ============================================================================
 
-// Only 32-bit element formats are lowered (u32, s32, f32).
+Array *array_of(State &s, CUarray handle)
+{
+    const auto found = s.arrays.find(reinterpret_cast<Array *>(handle));
+    return found == s.arrays.end() ? nullptr : *found;
+}
+
 bool supported_format(CUarray_format format)
 {
-    return format == PXVK_FORMAT_UINT32 || format == PXVK_FORMAT_SINT32 || format == PXVK_FORMAT_FLOAT;
+    return format == PXVK_FORMAT_UINT32 || format == PXVK_FORMAT_SINT32 || format == PXVK_FORMAT_FLOAT ||
+           format == PXVK_FORMAT_HALF;
 }
+
+// The handle of a texture or surface object on an array, counted in `objects`.
+CUtexObject note_array_object(std::map<CUtexObject, TexObject> &objects, const Array &a)
+{
+    const CUtexObject handle = a.object();
+    TexObject &t = objects[handle];
+    t.address = a.address;
+    t.bytes = static_cast<std::uint32_t>(a.bytes());
+    t.format = a.desc.format;
+    t.components = static_cast<int>(a.desc.channels);
+    ++t.references;
+    return handle;
+}
+
+// The contents of a new array are undefined, as natively.
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuArray3DCreate_v2(CUarray *array, const PxvkArray3DDesc *desc)
+{
+    if (!array || !desc || desc->width == 0 || (desc->depth != 0 && desc->height == 0)) return CUDA_ERROR_INVALID_VALUE;
+    if (desc->channels != 1 && desc->channels != 2 && desc->channels != 4) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    REQUIRE;
+    if (!supported_format(desc->format) || (desc->flags & ~unsigned{PXVK_ARRAY_SURFACE_LDST}) != 0 ||
+        desc->width > ptx::kArrayMaxWidth || desc->height > ptx::kArrayMaxHeight || desc->depth > ptx::kArrayMaxDepth) {
+        s.log.write("cuArray3DCreate: unsupported %ux%ux%u format 0x%x channels %u flags 0x%x",
+                    static_cast<unsigned>(desc->width), static_cast<unsigned>(desc->height),
+                    static_cast<unsigned>(desc->depth), desc->format, desc->channels, desc->flags);
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    auto a = std::make_unique<Array>();
+    a->desc = *desc;
+    const CUresult r = allocate(s, a->bytes(), ptx::kArrayAlignment, a->address);
+    if (r != CUDA_SUCCESS) return r;
+    s.log.write("cuArray3DCreate address=%08x size=%ux%ux%u format=0x%x channels=%u", a->address,
+                static_cast<unsigned>(desc->width), static_cast<unsigned>(desc->height),
+                static_cast<unsigned>(desc->depth), desc->format, desc->channels);
+    *array = reinterpret_cast<CUarray>(a.get());
+    s.arrays.insert(a.release());
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuArrayCreate_v2(CUarray *array, const PxvkArrayDesc *desc)
+{
+    if (!desc) return CUDA_ERROR_INVALID_VALUE;
+    const PxvkArray3DDesc full = {desc->width, desc->height, 0, desc->format, desc->channels, 0};
+    return cuArray3DCreate_v2(array, &full);
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuArray3DGetDescriptor_v2(PxvkArray3DDesc *desc, CUarray array)
+{
+    if (!desc) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    const Array *a = array_of(s, array);
+    if (!a) return CUDA_ERROR_INVALID_HANDLE;
+    *desc = a->desc;
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuArrayGetDescriptor_v2(PxvkArrayDesc *desc, CUarray array)
+{
+    if (!desc) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    const Array *a = array_of(s, array);
+    if (!a) return CUDA_ERROR_INVALID_HANDLE;
+    *desc = {a->desc.width, a->desc.height, a->desc.format, a->desc.channels};
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuArrayDestroy(CUarray array)
+{
+    LOCK;
+    Array *a = array_of(s, array);
+    if (!a) return CUDA_ERROR_INVALID_HANDLE;
+    for (TexRef *t : s.texrefs)
+        if (t->array == a) t->array = nullptr;
+    release(s, a->address); // pending work may still use it: see cuMemFree_v2
+    s.arrays.erase(a);
+    delete a;
+    return CUDA_SUCCESS;
+}
+
+// One side of a 2D or 3D copy: where its first byte is, and the steps to the
+// next row and slice.
+struct CopySide {
+    char *host = nullptr; // or device
+    CUdeviceptr device = 0;
+    std::size_t row = 0, slice = 0;
+};
+
+CUresult resolve_side(State &s, const PxvkCopy3DSide &side, const PxvkCopy3D &copy, CopySide &out)
+{
+    if (side.lod != 0) return CUDA_ERROR_NOT_SUPPORTED;
+    std::size_t offset;
+    if (side.memory_type == PXVK_MEMORY_TYPE_ARRAY) {
+        const Array *a = array_of(s, side.array);
+        if (!a) return CUDA_ERROR_INVALID_HANDLE;
+        if (side.x_bytes + copy.width_bytes > a->row_bytes() || side.y + copy.height > a->height() ||
+            side.z + copy.depth > a->depth())
+            return CUDA_ERROR_INVALID_VALUE;
+        out.device = a->address;
+        out.row = a->row_bytes();
+        out.slice = out.row * a->height();
+    } else if (side.memory_type == PXVK_MEMORY_TYPE_HOST || side.memory_type == PXVK_MEMORY_TYPE_DEVICE) {
+        out.row = side.pitch ? side.pitch : side.x_bytes + copy.width_bytes;
+        out.slice = out.row * (side.height ? side.height : side.y + copy.height);
+        if (side.x_bytes + copy.width_bytes > out.row) return CUDA_ERROR_INVALID_VALUE;
+        if (side.memory_type == PXVK_MEMORY_TYPE_HOST) out.host = static_cast<char *>(side.host);
+        else out.device = side.device;
+        if (!out.host && !out.device) return CUDA_ERROR_INVALID_VALUE;
+    } else {
+        return CUDA_ERROR_INVALID_VALUE;
+    }
+    offset = side.z * out.slice + side.y * out.row + side.x_bytes;
+    if (out.host) out.host += offset;
+    else out.device += static_cast<CUdeviceptr>(offset);
+    return CUDA_SUCCESS;
+}
+
+CUresult copy_3d(State &s, const PxvkCopy3D &copy, bool async)
+{
+    if (copy.width_bytes == 0 || copy.height == 0 || copy.depth == 0) return CUDA_SUCCESS;
+    CopySide from, to;
+    CUresult r = resolve_side(s, copy.source, copy, from);
+    if (r == CUDA_SUCCESS) r = resolve_side(s, copy.destination, copy, to);
+    if (r != CUDA_SUCCESS) return r;
+    if (from.host && to.host) return CUDA_ERROR_NOT_SUPPORTED;
+    // Rows that follow each other without gaps on both sides are one copy,
+    // and so are such slices.
+    std::size_t bytes = copy.width_bytes, rows = copy.height, slices = copy.depth;
+    if (from.row == bytes && to.row == bytes) {
+        bytes *= rows;
+        rows = 1;
+        if (from.slice == bytes && to.slice == bytes) {
+            bytes *= slices;
+            slices = 1;
+        }
+    }
+    for (std::size_t z = 0; z < slices && r == CUDA_SUCCESS; ++z) {
+        for (std::size_t y = 0; y < rows && r == CUDA_SUCCESS; ++y) {
+            const std::size_t f = z * from.slice + y * from.row, t = z * to.slice + y * to.row;
+            const auto source = static_cast<CUdeviceptr>(from.device + f), target = static_cast<CUdeviceptr>(to.device + t);
+            r = from.host ? copy_htod(s, target, from.host + f, bytes, async)
+                : to.host ? copy_dtoh(s, to.host + t, source, bytes, async)
+                          : copy_dtod(s, target, source, bytes);
+        }
+    }
+    return r;
+}
+
+CUresult copy_2d(State &s, const PxvkCopy2D &copy, bool async)
+{
+    auto side = [](const PxvkCopy2DSide &a) {
+        return PxvkCopy3DSide{a.x_bytes, a.y, 0, 0, a.memory_type, a.host, a.device, a.array, nullptr, a.pitch, 0};
+    };
+    return copy_3d(s, {side(copy.source), side(copy.destination), copy.width_bytes, copy.height, 1}, async);
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemcpy3D_v2(const PxvkCopy3D *copy)
+{
+    if (!copy) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    return copy_3d(s, *copy, false);
+}
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemcpy3DAsync_v2(const PxvkCopy3D *copy, CUstream)
+{
+    if (!copy) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    return copy_3d(s, *copy, true);
+}
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemcpy2DUnaligned_v2(const PxvkCopy2D *copy)
+{
+    if (!copy) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    return copy_2d(s, *copy, false);
+}
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuMemcpy2DAsync_v2(const PxvkCopy2D *copy, CUstream)
+{
+    if (!copy) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    return copy_2d(s, *copy, true);
+}
+
+// ============================================================================
+// Texture references
+// ============================================================================
 
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetAddress_v2(size_t *offset, CUtexref handle, CUdeviceptr pointer, size_t bytes)
 {
@@ -1549,6 +1772,7 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetAddress_v2(size_t *offset, CUtexref
     if (bytes != 0 && !valid_range(s, pointer, bytes)) return CUDA_ERROR_INVALID_VALUE;
     t->address = static_cast<std::uint32_t>(pointer);
     t->bytes = static_cast<std::uint32_t>(bytes);
+    t->array = nullptr;
     // No hardware alignment requirement: fetches use the exact address.
     if (offset) *offset = 0;
     return CUDA_SUCCESS;
@@ -1561,6 +1785,8 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetFormat(CUtexref handle, CUarray_for
     LOCK;
     TexRef *t = texref_of(s, handle);
     if (!t) return CUDA_ERROR_INVALID_HANDLE;
+    // Only 32-bit element formats are lowered (u32, s32, f32), and half floats
+    // in arrays, which have their own format.
     if (!supported_format(format)) {
         s.log.write("texture %s: unsupported format 0x%x", t->name.c_str(), format);
         return CUDA_ERROR_NOT_SUPPORTED;
@@ -1578,34 +1804,100 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetFlags(CUtexref handle, unsigned int
     // tex1Dfetch on linear memory uses integer coordinates and returns raw
     // elements; normalized coordinates/reads are not lowered.
     if (flags & ~1u) s.log.write("texture %s: ignoring flags 0x%x", t->name.c_str(), flags);
+    t->flags = flags;
     return CUDA_SUCCESS;
 }
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetFilterMode(CUtexref, CUfilter_mode) { return CUDA_SUCCESS; }
+
+// These modes have no effect on linear memory. Arrays are always read with
+// point sampling and a zero border; cuLaunchKernel logs a binding that asks
+// for anything else.
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetFilterMode(CUtexref handle, CUfilter_mode mode)
+{
+    LOCK;
+    TexRef *t = texref_of(s, handle);
+    if (!t) return CUDA_ERROR_INVALID_HANDLE;
+    t->filter_mode = mode;
+    return CUDA_SUCCESS;
+}
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetAddressMode(CUtexref handle, int dimension, CUaddress_mode mode)
+{
+    LOCK;
+    TexRef *t = texref_of(s, handle);
+    if (!t) return CUDA_ERROR_INVALID_HANDLE;
+    if (dimension < 0 || dimension > 2) return CUDA_ERROR_INVALID_VALUE;
+    t->address_mode[dimension] = mode;
+    return CUDA_SUCCESS;
+}
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetArray(CUtexref handle, CUarray array, unsigned int flags)
+{
+    LOCK;
+    TexRef *t = texref_of(s, handle);
+    Array *a = array_of(s, array);
+    if (!t || !a) return CUDA_ERROR_INVALID_HANDLE;
+    if (flags != 1) return CUDA_ERROR_INVALID_VALUE; // CU_TRSA_OVERRIDE_FORMAT
+    t->array = a;
+    t->address = t->bytes = 0;
+    return CUDA_SUCCESS;
+}
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetMipmapFilterMode(CUtexref, CUfilter_mode) { return CUDA_SUCCESS; }
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetMipmapLevelBias(CUtexref, float) { return CUDA_SUCCESS; }
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetMipmapLevelClamp(CUtexref, float, float) { return CUDA_SUCCESS; }
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetMaxAnisotropy(CUtexref, unsigned int) { return CUDA_SUCCESS; }
-PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexRefSetAddressMode(CUtexref, int, CUaddress_mode) { return CUDA_SUCCESS; }
 
 // ============================================================================
 // Texture objects
 // ============================================================================
 
+// Whether a view of an array is the array itself, the only kind supported.
+bool whole_view(const Array &a, const PxvkResourceViewDesc &view)
+{
+    const int format = a.desc.format == PXVK_FORMAT_UINT32   ? 0x0d // CU_RES_VIEW_FORMAT_UINT_1X32
+                       : a.desc.format == PXVK_FORMAT_SINT32 ? 0x10
+                       : a.desc.format == PXVK_FORMAT_HALF   ? 0x13
+                                                             : 0x16;
+    return (view.format == 0 || view.format == format + (a.desc.channels == 1 ? 0 : a.desc.channels == 2 ? 1 : 2)) &&
+           view.width == a.desc.width && view.height == a.desc.height && view.depth == a.desc.depth &&
+           view.first_level == 0 && view.last_level == 0 && view.first_layer == 0 && view.last_layer == 0;
+}
+
+CUresult create_array_texture(State &s, CUtexObject *object, const PxvkResourceDesc &resource,
+                              const PxvkTextureDesc &texture, const PxvkResourceViewDesc *view)
+{
+    const Array *a = array_of(s, resource.res.array.handle);
+    if (!a) return CUDA_ERROR_INVALID_HANDLE;
+    bool supported = texture.filter_mode == PXVK_FILTER_MODE_POINT && (texture.flags & ~1u) == 0 && // read as integer
+                     (!view || whole_view(*a, *view));
+    for (int d = 0; d < (a->desc.depth ? 3 : a->desc.height ? 2 : 1); ++d)
+        supported &= texture.address_mode[d] == PXVK_ADDRESS_MODE_BORDER;
+    for (float c : texture.border_color) supported &= c == 0;
+    if (!supported) {
+        s.log.write("texture object: unsupported array sampling, address modes %d %d %d filter %d flags 0x%x view 0x%x",
+                    texture.address_mode[0], texture.address_mode[1], texture.address_mode[2], texture.filter_mode,
+                    texture.flags, view ? view->format : 0);
+        return CUDA_ERROR_NOT_SUPPORTED;
+    }
+    *object = note_array_object(s.texobjects, *a);
+    return CUDA_SUCCESS;
+}
+
 // FleX (Batman: Arkham Knight) makes them on linear memory, which a kernel
-// reads as a bounds-checked array. Arrays and mipmaps are unsupported.
+// reads as a bounds-checked array, APEX's TurbulenceFS on CUDA arrays with
+// point sampling, a zero border and a view of the whole array. Mipmaps are
+// unsupported.
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexObjectCreate(CUtexObject *object, const PxvkResourceDesc *resource,
                                                     const PxvkTextureDesc *texture, const PxvkResourceViewDesc *view)
 {
     if (!object || !resource || !texture) return CUDA_ERROR_INVALID_VALUE;
     LOCK;
     REQUIRE;
+    if (resource->type == PXVK_RESOURCE_TYPE_ARRAY) return create_array_texture(s, object, *resource, *texture, view);
     if (resource->type != PXVK_RESOURCE_TYPE_LINEAR || view) {
         s.log.write("texture object: unsupported resource type %d view=%d", resource->type, view != nullptr);
         return CUDA_ERROR_NOT_SUPPORTED;
     }
     const auto &linear = resource->res.linear;
     if (linear.channels != 1 && linear.channels != 2 && linear.channels != 4) return CUDA_ERROR_INVALID_VALUE;
-    if (!supported_format(linear.format)) {
+    if (!supported_format(linear.format) || linear.format == PXVK_FORMAT_HALF) {
         s.log.write("texture object: unsupported format 0x%x", linear.format);
         return CUDA_ERROR_NOT_SUPPORTED;
     }
@@ -1633,6 +1925,20 @@ CUresult destroy_object(std::map<CUtexObject, TexObject> &objects, CUtexObject o
 }
 
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuTexObjectDestroy(CUtexObject object) { LOCK; return destroy_object(s.texobjects, object); }
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuSurfObjectCreate(CUsurfObject *object, const PxvkResourceDesc *resource)
+{
+    if (!object || !resource || resource->type != PXVK_RESOURCE_TYPE_ARRAY) return CUDA_ERROR_INVALID_VALUE;
+    LOCK;
+    REQUIRE;
+    const Array *a = array_of(s, resource->res.array.handle);
+    if (!a) return CUDA_ERROR_INVALID_HANDLE;
+    if (!(a->desc.flags & PXVK_ARRAY_SURFACE_LDST)) return CUDA_ERROR_INVALID_VALUE;
+    *object = note_array_object(s.surfobjects, *a);
+    return CUDA_SUCCESS;
+}
+
+PXVK_EXPORT CUresult PXVK_CUDAAPI cuSurfObjectDestroy(CUsurfObject object) { LOCK; return destroy_object(s.surfobjects, object); }
 
 // ============================================================================
 // Functions and launches
@@ -1682,6 +1988,18 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuOccupancyMaxActiveBlocksPerMultiprocessor(in
     return CUDA_SUCCESS;
 }
 
+// Logs once if an array is bound with modes that kernels do not follow.
+void check_array_binding(State &s, TexRef &ref)
+{
+    if (ref.warned) return;
+    bool supported = ref.filter_mode == PXVK_FILTER_MODE_POINT && (ref.flags & ~1u) == 0;
+    for (int d = 0; d < (ref.array->desc.depth ? 3 : 2); ++d) supported &= ref.address_mode[d] == PXVK_ADDRESS_MODE_BORDER;
+    if (supported) return;
+    ref.warned = true;
+    s.log.write("texture %s: unsupported array sampling, address modes %d %d %d filter %d flags 0x%x", ref.name.c_str(),
+                ref.address_mode[0], ref.address_mode[1], ref.address_mode[2], ref.filter_mode, ref.flags);
+}
+
 PXVK_EXPORT CUresult PXVK_CUDAAPI cuLaunchKernel(CUfunction handle, unsigned int grid_x, unsigned int grid_y,
                                                  unsigned int grid_z, unsigned int block_x, unsigned int block_y,
                                                  unsigned int block_z, unsigned int shared_bytes, CUstream,
@@ -1718,10 +2036,16 @@ PXVK_EXPORT CUresult PXVK_CUDAAPI cuLaunchKernel(CUfunction handle, unsigned int
         std::uint32_t entry[4] = {0, 0, 0, 0};
         const auto found = f->module->texrefs.find(info.textures[t]);
         if (found != f->module->texrefs.end()) {
-            const TexRef &ref = *found->second;
-            entry[0] = ref.address;
-            entry[1] = ref.bytes / (4u * static_cast<std::uint32_t>(ref.components));
-            entry[2] = static_cast<std::uint32_t>(ref.components);
+            TexRef &ref = *found->second;
+            if (ref.array) {
+                const std::uint64_t object = ref.array->object();
+                std::memcpy(entry, &object, sizeof(object));
+                check_array_binding(s, ref);
+            } else {
+                entry[0] = ref.address;
+                entry[1] = ref.bytes / (4u * static_cast<std::uint32_t>(ref.components));
+                entry[2] = static_cast<std::uint32_t>(ref.components);
+            }
         }
         std::memcpy(block.data() + info.texture_table_offset + t * ptx::kTextureEntryBytes, entry, sizeof(entry));
     }

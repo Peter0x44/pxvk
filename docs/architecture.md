@@ -186,8 +186,7 @@ A self-contained library (no Windows, CUDA or Vulkan dependencies).
     (`cuTexObjectCreate` in `runtime.cpp`).
   - CUDA arrays are plain rows in the heap, and texture and surface objects on
     them are 64-bit values holding address, format and size (`array_object`
-    in `src/ptx/compiler.h`; the runtime does not create them yet), so
-    `tex.2d`, `tex.3d`, `suld.b` and `sust.b` are
+    in `src/ptx/compiler.h`), so `tex.2d`, `tex.3d`, `suld.b` and `sust.b` are
     bounds checks and heap accesses ([`64-bit.md`](64-bit.md)).
   - `.surfref` declarations parse (APEX's IOFX declares four and never uses
     them); surface instructions work only through surface objects.
@@ -495,9 +494,10 @@ behaves like a mobile driver: a 128 MiB storage range and 8-lane subgroups.
 - 64-thread `UberSolver` launches (SampleCloth scenes 5 and 9) still pay
   30-80% of their GPU time for `.ftz` emulation on NVIDIA; frame rates are
   above native regardless.
-- Streams and events are serialized on one queue; no host-mapped memory,
-  arrays, surfaces or graphics interop (of the games traced, only Arkham
-  Knight's smoke uses them). `cuD3D11GetDevice` names pxvk's device for any adapter, since
+- Streams and events are serialized on one queue; no host-mapped memory
+  or graphics interop (of the games traced, only Arkham Knight's smoke uses
+  interop). CUDA arrays are point-sampled with a zero border, without filtering,
+  layers or mipmaps. `cuD3D11GetDevice` names pxvk's device for any adapter, since
   PhysX 3 has no GPU PhysX otherwise ([`64-bit.md`](64-bit.md)). The device
   reports `CAN_MAP_HOST_MEMORY` as 0, so PhysX 3 GPU (Batman: Arkham
   Origins) copies with `cuMemcpy*Async` instead of having its

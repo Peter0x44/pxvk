@@ -1,8 +1,3 @@
-cuArray3DCreate_v2
-cuArray3DGetDescriptor_v2
-cuArrayCreate_v2
-cuArrayDestroy
-cuArrayGetDescriptor_v2
 cuCtxDisablePeerAccess
 cuCtxEnablePeerAccess
 cuD3D10CtxCreateOnDevice
@@ -95,12 +90,8 @@ cuMemHostRegister
 cuMemHostRegister_v2
 cuMemHostUnregister
 cuMemcpy
-cuMemcpy2DAsync_v2
-cuMemcpy2DUnaligned_v2
-cuMemcpy3DAsync_v2
 cuMemcpy3DPeer
 cuMemcpy3DPeerAsync
-cuMemcpy3D_v2
 cuMemcpyAsync
 cuMemcpyPeer
 cuMemcpyPeerAsync
@@ -119,8 +110,6 @@ cuParamSetv
 cuPointerGetAttribute
 cuStreamAddCallback
 cuStreamAttachMemAsync
-cuSurfObjectCreate
-cuSurfObjectDestroy
 cuSurfObjectGetResourceDesc
 cuSurfRefSetArray
 cuTexObjectGetResourceDesc
@@ -136,6 +125,5 @@ cuTexRefGetFilterMode
 cuTexRefGetFlags
 cuTexRefGetFormat
 cuTexRefSetAddress2D_v3
-cuTexRefSetArray
 cuTexRefSetMipmappedArray
 cuWGLGetDevice

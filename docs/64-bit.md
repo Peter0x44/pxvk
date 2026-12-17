@@ -16,7 +16,7 @@ at a time: the paper debris first, then the smoke.
 | zlib-compressed PTX (FleX) | done |
 | 64-bit `nvcuda.dll`, NVAPI replacement and `pxvk-launch` | built, and tested outside the game with its CUDA runtime |
 | Paper debris in the game | runs through the benchmark on an RTX 5070 Laptop and its Intel iGPU; looked right by eye on NVIDIA; not tried on AMD |
-| 3D textures and surfaces (smoke) | the compiler has them, and they are the same as native in tests; the runtime does not |
+| 3D textures and surfaces (smoke) | built, and the same as native in tests; the smoke's launches are not compared yet |
 | Direct3D 11 sharing (smoke) | not started, last |
 
 Arkham Knight is the first 64-bit game to run on pxvk (December 2026).
@@ -179,7 +179,7 @@ its parameters or a module global (FleX's `gParams`).
 
 ### CUDA arrays
 
-An array (`cuArray3DCreate`) will be an allocation in the heap holding its rows
+An array (`cuArray3DCreate`) is an allocation in the heap holding its rows
 without padding, not a Vulkan image. Every sampler the game sets up reads the
 element that contains the point and gives zero outside the array, so a fetch is
 a bounds check and a load, and a surface access is the same with the x
@@ -195,9 +195,11 @@ an array pass the same value in the launch block.
 
 Supported are 32-bit integers, floats and half floats with one, two or four
 components, `tex.2d` and `tex.3d` with float coordinates, and `suld.b` and
-`sust.b` in 2D and 3D, of 32 bits or more. There is no
-support for filtering, other address modes, normalized coordinates, layers,
-mipmaps, 8-bit and 16-bit integer formats, or surface references.
+`sust.b` in 2D and 3D, of 32 bits or more. Anything else returns
+`CUDA_ERROR_NOT_SUPPORTED` with a log line, or fails to compile: filtering,
+other address modes, normalized coordinates, layers, mipmaps, 8-bit and
+16-bit integer formats, and surface references. `cuMemcpy3D` and `cuMemcpy2D`
+copy between arrays, device and host memory.
 
 Native behaviour that `pxvk-opcheck` checks: missing components read as 0, a
 NaN coordinate is 0, and `sust.b...zero` outside the array is dropped. Halves
@@ -310,6 +312,9 @@ CUDA arrays, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 - All 36 TurbulenceFS kernels the trace launched compile and pass `spirv-val`
   with and without `shaderInt64`. Of the module's 105, two do not compile, for
   `.f64` copies; the trace launched neither.
+- `pxvk-cudatest` copies into a 3D array, samples it, changes it through a
+  surface object and copies it back, with the game's `cudart64_55.dll`: the same
+  codes and results as native.
 
 The compiler, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 
@@ -357,7 +362,7 @@ over many launches, and everything the runtime does, only show in the game.
 4. 64-bit runtime: `nvcuda.dll`, the NVAPI replacement and `pxvk-launch.exe`,
    and what `cudart64_55.dll` asks of the driver. Done.
 5. The paper debris in the game, on NVIDIA and then Intel and AMD.
-6. The smoke: 3D arrays and surfaces in the compiler (done) and runtime, then
+6. The smoke: 3D arrays and surfaces in the compiler and runtime (done), then
    its launches captured natively and compared in `pxvk-replay`.
 7. Direct3D 11 sharing, which only the smoke uses, last.
 

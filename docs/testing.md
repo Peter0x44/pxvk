@@ -315,8 +315,9 @@ CUDA runtimes, which loads `nvcuda.dll`, and registers a kernel, variables and
 a texture of its own, so it needs no PhysX files beyond the runtime. Then it
 allocates, copies, launches, checks the results and frees: in the first
 thread, in a second one, in two contexts it creates and destroys as PhysX
-does, and after `cudaDeviceReset`. In 64-bit it also uses texture objects
-where the runtime has them (CUDA 5.0). Last, it asks `PhysXDevice.dll`, if there is one next to the CUDA runtime, which GPU
+does, and after `cudaDeviceReset`. In 64-bit it also uses texture objects and,
+where the runtime has them (CUDA 5.0), a 3D array with a surface object. Last,
+it asks `PhysXDevice.dll`, if there is one next to the CUDA runtime, which GPU
 PhysX would use.
 
 The results are exact on any GPU and checked without a native driver. With
