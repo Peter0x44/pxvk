@@ -69,9 +69,16 @@ also differs by 1 ULP, and gives ±infinity where the divisor is a denormal
 (on both GPUs: drivers compute `a * (1/b)`, and the reciprocal overflows).
 On NVIDIA the denormal flushing above comes on top.
 
-**Cause.** Vulkan allows f32 division 2.5 ULP of error, and only for
-divisors between 2^-126 and 2^126; square root is specified as an inverted
-inverse square root. Drivers use the fast hardware paths.
+**Cause.** GPUs have no exact divide instruction, only a fast approximate
+reciprocal, and the two APIs promise different things about what is built on
+it. CUDA follows IEEE 754, as scientific code expects: the compiler expands
+each `.rn` division or square root into the approximation, correction steps
+with `fma`, and a slow path for extreme values. Vulkan comes from graphics
+and allows f32 division 2.5 ULP of error, and only for divisors between
+2^-126 and 2^126; square root is specified as an inverted inverse square
+root. Drivers use the fast hardware paths, `a * (1/b)`, without corrections.
+Addition and multiplication are correctly rounded in both, so kernels without
+these instructions can match bit for bit.
 
 **Where PhysX meets it.** nvcc emits `div.rn.f32` for every float `a / b`
 and `sqrt.rn.f32` for `sqrtf` unless code is built with `-use_fast_math`.
@@ -84,6 +91,30 @@ kernels it launches use them, most in the field samplers:
 `BasicIOS_simulateApplyFieldKernel` (21) and
 `TurbulenceFS_fieldSamplerPointsKernel` (18). These account for some of
 the Arkham Origins captures graded "ok" rather than EXACT.
+
+In Batman: Arkham Knight's smoke, these kernels contain them and differ from
+native on the RTX 5070 and the Intel iGPU (largest captured launch, words that
+differ out of those the kernel changes):
+
+| Kernel | RTX 5070 | Intel iGPU | Largest difference |
+|---|---|---|---|
+| `ParticleIOS_simulateApplyFieldKernel` | 17,118 of 672,051 | 16,962 | 2 ULP |
+| `IOFX_spriteTextureModifiersKernel` | 5,024 of 545,547 | 5,024 | 4 ULP, or 4e-7 relative |
+| `TurbulenceFS_dynamicGridGenVorticityKernel` | 4 of 363,193 | 1 | 1 ULP (half float) |
+| `TurbulenceFS_dynamicGridCollisionApplyKernel` | 3 of 103,383 | 7,132 | 1 ULP (half float) |
+| `TurbulenceFS_dynamicGridVorticityConfinementKernel` | exact | 5 of 202,858 | 1 ULP (half float) |
+
+`IOFX_spriteModifiersKernel` and two `ParticleIOS_gridDensityGrid` kernels
+(`LowPass`, `ApplyFrustum`) have them too, and differ in at most 30 words, by up to
+4 ULP or 2e-6 relative. These causes were found from the instructions each kernel uses, not by
+isolating every word; `GenVorticity` is the clearest case, as a `sqrt.rn` is
+its only inexact instruction.
+
+On Intel nearly all of `CollisionApply`'s differences are -0 where native has
++0 (all but one in the two launches examined). In solid cells it normalizes a vector as `x * rcp(sqrt(x * x))` and removes
+the velocity along it. Where the vector lies on one axis the factor is exactly
+±1 natively and the velocity cancels to 0. On Intel the rounding of the root
+or its reciprocal leaves about -4e-10, which as a half float is -0.
 
 **Why accepted.** The game cannot tell a 1-ULP difference in a particle
 position. Correct rounding would cost every such instruction:
@@ -134,6 +165,12 @@ On NVIDIA `ex2.approx.ftz` and `lg2.approx.ftz` are exact. Without `.ftz`
 they differ only in [denormals](#denormals-on-nvidia): `lg2` of one is -infinity
 instead of between -126 and -149, and an `ex2` result below 2^-126 is 0.
 
+Arkham Knight's smoke meets this in
+`TurbulenceFS_dynamicGridParticleDensityToParticlesKernel`, which raises the
+density at each particle to a power (`powf`, with `rcp.approx` and
+`ex2.approx`). On Intel about 60% of its results differ in the largest
+captured launch (15,948 of 26,245), by at most 2 ULP. It is exact on the RTX 5070.
+
 ## Float atomics and subnormals
 
 Float atomic add (`atom`/`red .add.f32`) rounds to nearest and, in global
@@ -165,6 +202,29 @@ memory and reads neighbouring ones without a barrier between (a red/black
 Gauss-Seidel step without one between the colours), so its results depend
 on thread timing and differ between replays of the same capture; it cannot
 be bit-exact. `check.py` reports it but does not grade it (`RACY_KERNELS`).
+
+Two kernels of Batman: Arkham Knight's smoke are like it:
+
+- `TurbulenceFS_dynamicGridCoupleFromParticlesKernel` (APEX): every particle
+  reads its cell's velocity, pulls it towards its own and stores it back
+  without atomics, so of several particles in a cell the last one wins.
+  Native's fourth run of a launch, graded against its first three
+  (`pxvk-replay --native-rerun`), has as many wrong words as pxvk on the RTX 5070:
+  9, 162, 212 and 92 in the four captured launches, against 3, 165, 278 and 89.
+- `CreateParticleShapesIncremental_MultiStage_1` (PhysX 3) numbers new grid
+  cells with an atomic counter and refers to them by number. In four launches
+  of 123 to 26,245 particles, every particle was in the same cell as natively, and
+  every cell had the same count, on the RTX 5070 and the Intel iGPU. Only the
+  numbers differed.
+
+`TurbulenceFS_dynamicGridCrudeAlloc*` (block numbers) and
+`CreateParticleShapesIncremental_MultiStage_4` (lists per cell) also depend on the
+order, in ways `pxvk-replay` can undo before comparing. They are exact.
+
+`ParticleIOS_gridDensityGridFillFrustumKernel` sums floats with
+`atom.global.add.f32`, so the last digits depend on the order of the additions.
+Native differs from itself in 5 of the 12 words it changes in the captured
+launch, and pxvk in 5 (RTX 5070) and 3 (Intel).
 
 ## Unfused products in SampleCloth
 

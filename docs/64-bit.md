@@ -15,8 +15,8 @@ at a time: the paper debris first, then the smoke.
 | 64-bit captures in `pxvk-replay` | done |
 | zlib-compressed PTX (FleX) | done |
 | 64-bit `nvcuda.dll`, NVAPI replacement and `pxvk-launch` | built, and tested outside the game with its CUDA runtime |
-| Paper debris in the game | runs through the benchmark on an RTX 5070 Laptop and its Intel iGPU; looked right by eye on NVIDIA; not tried on AMD |
-| 3D textures and surfaces (smoke) | built, and the same as native in tests; the smoke's launches are captured but not compared yet |
+| Paper debris in the game | runs through the benchmark on an RTX 5070 Laptop and its Intel iGPU; looked right by eye on NVIDIA; on AMD, replays pass but the game has not been tried |
+| 3D textures and surfaces (smoke) | done; all 68 kernels of the smoke match native in replays on NVIDIA, Intel and AMD, apart from three whose order or race native does not fix either and two copies of host memory |
 | Direct3D 11 sharing (smoke) | not started, last |
 
 Arkham Knight is the first 64-bit game to run on pxvk (December 2026).
@@ -312,6 +312,21 @@ CUDA arrays, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
 - All 36 TurbulenceFS kernels the trace launched compile and pass `spirv-val`
   with and without `shaderInt64`. Of the module's 105, two do not compile, for
   `.f64` copies; the trace launched neither.
+- 248 launches captured from the game with only the smoke on, covering all 68
+  kernels it uses, at four points of the benchmark:
+
+  | | EXACT | ok | BAD |
+  |---|---|---|---|
+  | RTX 5070 | 219 | 17 | 12 |
+  | Intel iGPU | 211 | 25 | 12 |
+  | Radeon 8060S | 212 | 24 | 12 |
+
+  The 17 on NVIDIA differ by at most 4 ULP or 2e-6 in kernels with
+  `div.rn`, `rcp.rn` or `sqrt.rn`; [`accuracy.md`](accuracy.md) explains these
+  and Intel's. The 12 are the same
+  launches on both GPUs: four each of the two racy kernels in
+  [`accuracy.md`](accuracy.md), and four of PhysX 3's `MemCopyAsync` and
+  `MemCopyBatchedAsync`, which read pinned host memory that captures do not have.
 - `pxvk-cudatest` copies into a 3D array, samples it, changes it through a
   surface object and copies it back, with the game's `cudart64_55.dll`: the same
   codes and results as native.
@@ -340,11 +355,16 @@ The compiler, in December 2026, on the RTX 5070 Laptop and Intel iGPU:
   |---|---|---|---|
   | RTX 5070 | 114 | 18 | 0 |
   | Intel iGPU | 90 | 42 | 0 |
+  | Radeon 8060S | 90 | 40 | 2 |
 
   The 18 on NVIDIA are `SolveSprings`, `UpdateTriangles` and `UpdateNormals`,
   which sum floats with atomics: native's own repeats of each launch differ
   from each other too. The largest differences on Intel are in the last digits
-  (0.0001 on a value of 79).
+  (0.0001 on a value of 79). The 2 BAD on the Radeon are `SolveSprings`, with one
+  word each, at the same address: a sum that cancels to almost zero, -2.97e-10
+  natively and -2.93e-10 on the Radeon (-5.95e-11 and -5.86e-11 in the other
+  launch). `pxvk-replay` grades nonzero values below 2^-31 strictly, as they
+  may be the halves of pointers, so the replay calls them wrong.
 - `RasterizeConvexGrid` appends to a list per grid cell in the order threads
   arrive, so `pxvk-replay` compares the members of each list, not their order.
   They match exactly on both GPUs.
@@ -363,7 +383,7 @@ over many launches, and everything the runtime does, only show in the game.
    and what `cudart64_55.dll` asks of the driver. Done.
 5. The paper debris in the game, on NVIDIA and then Intel and AMD.
 6. The smoke: 3D arrays and surfaces in the compiler and runtime (done), then
-   its launches captured natively (done) and compared in `pxvk-replay`.
+   its launches captured natively and compared in `pxvk-replay` (done).
 7. Direct3D 11 sharing, which only the smoke uses, last.
 
 ## Tracing a 64-bit game

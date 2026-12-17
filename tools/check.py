@@ -37,10 +37,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # Kernels whose result depends on thread scheduling, so a replay cannot match
-# native even on NVIDIA. APEX 1.3's turbulence multigrid solver reads
-# neighbouring shared-memory cells with no barrier after updating them
-# (docs/accuracy.md).
-RACY_KERNELS = ("TurbulenceFS_Multigrid8x8x8Solve",)
+# native even on NVIDIA (docs/accuracy.md), and those that read pinned host
+# memory, which captures do not have. pxvk-replay prints the first 48
+# characters of a name.
+RACY_KERNELS = tuple(name[:48] for name in (
+    "TurbulenceFS_Multigrid8x8x8Solve",  # reads neighbours' shared memory with no barrier after an update
+    "TurbulenceFS_dynamicGridCoupleFromParticlesKernel",  # particles in one cell overwrite each other's update
+    "CreateParticleShapesIncremental_MultiStage_1",  # numbers new grid cells in the order threads arrive
+    "MemCopyAsync",  # reads host memory
+    "MemCopyBatchedAsync",  # reads host memory
+))
 
 
 def step(title):
@@ -293,7 +299,7 @@ def main():
                     if nvidia or wrong > changed * 0.005:
                         failures.append(f"replay {capture} {device}: {l}")
             if racy:
-                print(f"  racy kernels (not graded): {racy} BAD")
+                print(f"  racy kernels and host memory copies (not graded): {racy} BAD")
             if wrong_int_total:
                 print(f"  integer-looking wrong words: {wrong_int_total} (pxvk-replay --mismatches lists them)")
 

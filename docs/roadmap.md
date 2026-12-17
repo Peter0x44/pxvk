@@ -20,7 +20,9 @@ the next release. As the charter says, it starts with traces, not code:
 of work: Arkham Knight's paper debris first, then its smoke, and Direct3D 11
 sharing last. Its debris kernels match native in replays on NVIDIA and Intel,
 and the debris runs in the game on both. The smoke's 3D textures and surfaces
-are implemented. Next: compare its kernels with native in replays.
+are implemented, and its kernels match native in replays. Next: the
+debris in the game on AMD, and Direct3D 11 sharing, which the smoke needs to
+render.
 
 nanofuxion's experimental `x64` branch (a 64-bit build tried with the FleX
 demo, not merged) is a reference, not a starting point to merge.

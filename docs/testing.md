@@ -129,10 +129,10 @@ The second build traces 64-bit programs; `pxvk-trace.exe` refuses a program
 of the other bitness. Its captures start with `pointer_bits 64` and use
 64-bit addresses and record headers, and list the texture and surface objects.
 Either build of `pxvk-replay` reads them, as long as all allocations lie in one
-4 GiB window. They also include the contents of CUDA arrays, which
-`pxvk-replay` does not read yet; 32-bit captures do not. `ctest` in either build
-folder runs the tracer's own tests on the native driver. In the 64-bit one,
-`capture_smoke` leaves captures in `capture-smoke-output` to replay:
+4 GiB window. They also include the contents of CUDA arrays, which are replayed
+and compared like other memory (half floats by their own ULPs); 32-bit
+captures do not. `ctest` in either build folder runs the tracer's own tests on
+the native driver. In the 64-bit one, `capture_smoke` leaves captures in `capture-smoke-output` to replay:
 texture objects, order-dependent atomics, and threads that return before a
 barrier. On RTX 50
 cards the 32-bit ones fail with `cuInit failed: 100` unless the test program
@@ -140,6 +140,8 @@ is copied to `borderlands2.exe` first, as for opcheck.
 
 Replay options: `--verbose` (show the first wrong words), `--mismatches`
 (every differing word with its grade: ulp4, near, wrong, wrong-int),
+`--native-rerun` (grade native's last repeat of each launch instead of pxvk's
+result, to see how much a kernel varies by itself; needs `PXVK_CAPTURE_RERUNS`),
 `--time N` (GPU timing),
 `--storage-shared` (force storage-backed shared memory), `--ptx-dir DIR`
 (for captures whose module the tracer did not see, `fatbin 0`: older
@@ -371,18 +373,19 @@ device) makes the check fail. The reference capture sets on the development
 machine are `test-output/bench/capture-all/trace/SampleCloth.exe_*` (all nine
 cloth scenes) and `test-output/bench/fluid-capture/trace/SampleParticleFluid.exe_*`.
 
-Kernels listed in `check.py`'s `RACY_KERNELS` (APEX 1.3's
-`TurbulenceFS_Multigrid8x8x8Solve`, whose result depends on thread timing)
-are reported but not graded. On the RTX 5070 laptop the check runs with
+Kernels listed in `check.py`'s `RACY_KERNELS` are reported but not graded: three
+whose result depends on thread timing (`accuracy.md`), and PhysX 3's
+`MemCopyAsync` and `MemCopyBatchedAsync`, which read host memory that captures
+do not have. On the RTX 5070 laptop the check runs with
 Batman: Arkham City's cloth and fluid captures, Borderlands 2's, the 97
 Arkham Origins APEX captures (`compatibility.md`) and the Arkham Knight paper
-debris ones (`64-bit.md`):
+debris and smoke ones (`64-bit.md`):
 
 ```powershell
 python tools\check.py --ptx tmp\extracted-ptx --device nvidia intel `
     --captures test-output\bac-capture-cloth\BatmanAC.exe_18288 test-output\bac-capture-fluid\BatmanAC.exe_19300 `
                test-output\bl2-capture\Borderlands2.exe_4796 test-output\bao-capture-apex2\BatmanOrigins.exe_3772 `
-               test-output\bak-capture-debris\BatmanAK.exe_8964
+               test-output\bak-capture-debris\BatmanAK.exe_8964 test-output\bak-smoke-capture2\BatmanAK.exe_5584
 ```
 
 | Captures | RTX 5070 | Intel iGPU |
@@ -392,6 +395,13 @@ python tools\check.py --ptx tmp\extracted-ptx --device nvidia intel `
 | Borderlands 2 (4 launches) | 4 EXACT | 4 tolerated BAD |
 | Arkham Origins APEX (97 launches) | 90 EXACT, 5 ok, 2 racy | 89 EXACT, 6 ok, 2 racy |
 | Arkham Knight paper debris (132 launches) | 114 EXACT, 18 ok | 90 EXACT, 42 ok |
+| Arkham Knight smoke (248 launches) | 219 EXACT, 17 ok, 12 not graded | 211 EXACT, 25 ok, 12 not graded |
+
+On the Radeon 8060S (Windows driver 32.0.32029.2010, December 2026), with
+`pxvk-replay` directly: smoke 212 EXACT, 24 ok and the same 12; paper debris 90
+EXACT, 40 ok and 2 BAD, one near-zero word in each of two `SolveSprings`
+launches ([`64-bit.md`](64-bit.md)), so `check.py` would report them there. The 64-bit
+`pxvk-opcheck --cpu-reference` is exact, with and without `shaderInt64`.
 
 Expected results on the reference laptop, and on the Radeon 8060S laptop
 (drivers 26.9.1 and 26.10.1, no NVIDIA driver):
