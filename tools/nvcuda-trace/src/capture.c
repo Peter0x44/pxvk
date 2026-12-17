@@ -16,6 +16,12 @@
  * the native result depends on thread timing. Memory and CUDA arrays are
  * restored in between.
  *
+ * PXVK_CAPTURE_TIME=n times the launch natively: n more runs from the same
+ * memory, each after a short busy kernel so that the host's launch call is
+ * not in the time. The best goes into the .txt as "native_gpu_ms", the
+ * counterpart of pxvk-replay --time; the memory after the launch is then put
+ * back.
+ *
  * A capture is three files:
  *
  *   capture_NNNNNN.txt     metadata (kernel, fatbin, launch shape, params,
@@ -89,6 +95,7 @@ static int g_key;        /* PXVK_CAPTURE_KEY: virtual-key code, 0 if unset */
 static bool g_key_down;
 static bool g_armed;     /* the key has been pressed */
 static unsigned int g_reruns; /* PXVK_CAPTURE_RERUNS */
+static unsigned int g_time_runs; /* PXVK_CAPTURE_TIME */
 
 /* Whether name contains one of the '|'-separated substrings of the filter. */
 static bool kernel_matches(const char *name)
@@ -186,6 +193,8 @@ void capture_initialize(const wchar_t *directory, capture_sync_fn sync, capture_
     length = GetEnvironmentVariableA("PXVK_CAPTURE_RERUNS", spec, sizeof(spec));
     if (length != 0 && length < sizeof(spec)) g_reruns = (unsigned int)strtoul(spec, NULL, 10);
     if (g_reruns > 7) g_reruns = 7; /* .after2 to .after8 */
+    length = GetEnvironmentVariableA("PXVK_CAPTURE_TIME", spec, sizeof(spec));
+    if (length != 0 && length < sizeof(spec)) g_time_runs = (unsigned int)strtoul(spec, NULL, 10);
     length = GetEnvironmentVariableA("PXVK_CAPTURE_KEY", spec, sizeof(spec));
     if (length != 0 && length < sizeof(spec)) {
         const unsigned long number = (spec[0] == 'F' || spec[0] == 'f') ? strtoul(spec + 1, NULL, 10) : 0;
@@ -667,7 +676,7 @@ unsigned int capture_launch_begin(void *function, const unsigned int grid[3], co
         fclose(meta);
     }
     snapshot(ordinal, L"before");
-    if (g_reruns != 0) keep_memory(&g_before);
+    if (g_reruns != 0 || g_time_runs != 0) keep_memory(&g_before);
     return ordinal;
 }
 
@@ -683,12 +692,13 @@ static bool restore_images(const image *list)
     return restored;
 }
 
-void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, void *context)
+void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, capture_timed_relaunch_fn timed_relaunch,
+                        void *context)
 {
     if (token == 0) return;
     g_sync();
     snapshot(token, L"after");
-    if (g_reruns != 0) keep_memory(&g_after);
+    if (g_reruns != 0 || g_time_runs != 0) keep_memory(&g_after);
     for (unsigned int i = 0; i < g_reruns; ++i) {
         wchar_t suffix[16];
         const bool restored = restore_images(g_before);
@@ -696,6 +706,26 @@ void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, void *
         g_sync();
         swprintf(suffix, 16, L"after%u", i + 2);
         snapshot_changes(token, suffix, g_after);
+    }
+    if (g_time_runs != 0 && timed_relaunch != NULL) {
+        float best = -1;
+        for (unsigned int i = 0; i < g_time_runs; ++i) {
+            float ms;
+            if (!restore_images(g_before) || timed_relaunch(context, &ms) != 0) break;
+            if (best < 0 || ms < best) best = ms;
+        }
+        restore_images(g_after);
+        g_sync();
+        if (best >= 0) {
+            wchar_t path[1200];
+            FILE *meta;
+            swprintf(path, 1200, L"%ls\\capture_%06u.txt", g_directory, token);
+            meta = _wfopen(path, L"ab");
+            if (meta != NULL) {
+                fprintf(meta, "native_gpu_ms %.4f\n", best);
+                fclose(meta);
+            }
+        }
     }
     free_images(&g_before);
     free_images(&g_after);

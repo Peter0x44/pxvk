@@ -121,6 +121,12 @@ build\x86\pxvk-replay.exe --device nvidia test-output\bench\captures\trace\Sampl
   `pxvk-replay` counts those words as `native_varies`, and accepts pxvk's value
   there as `varying` if it equals one of native's or is no further from them
   than they are from each other.
+- `PXVK_CAPTURE_TIME=N`: after each captured launch, restore the memory and
+  time the launch natively N times, then put back the memory it left. Each
+  run follows a 200 µs spin kernel on the same stream, so the GPU is busy while
+  the host records the start event and launches, and the events time the
+  kernel alone. The best run goes into the capture's `.txt` as
+  `native_gpu_ms`, and `pxvk-replay --time` prints it beside pxvk's time.
 - `PXVK_CAPTURE_LAUNCHES` together with `PXVK_CAPTURE_KERNEL`: capture only in
   these launch ranges (`a-b,c-d`), with a new count in each, to sample several
   stages of a long run without pressing a key.
@@ -178,7 +184,15 @@ are latency-bound, so instruction count on the dependency chain matters.
   UHD the shared compare-and-swap loop dominates: 43–180 µs against a
   21–43 µs floor.
 - In-game, `PXVK_PROFILE=1` (pxvk) and `PXVK_TRACE_TIMING=1` (tracer, native)
-  log per-kernel GPU time per 500 launches.
+  log per-kernel GPU time per 500 launches. The tracer's events around each
+  launch include the host's launch call, about 12 µs on the RTX 5070
+  Laptop, so they bound native's time from above but do not measure kernels
+  shorter than that. For those, capture with `PXVK_CAPTURE_TIME` and replay
+  with `pxvk-replay --time`.
+- Replay timing needs many runs (`--time 100`). Between captures the GPU
+  idles while the host reads and uploads memory, and a laptop GPU then lowers
+  its clocks: with 5 runs a launch of 10 µs measured 120 µs, depending on what
+  ran before it. Native is timed in the running game, at full clocks.
 
 The pxvk runtime writes captures in the same format (`PXVK_CAPTURE_DIR`
 with `PXVK_CAPTURE_FRAMES` under the harness, or `PXVK_CAPTURE_KERNEL` and

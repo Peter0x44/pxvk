@@ -61,6 +61,7 @@ struct Region {
 struct Capture {
     std::string kernel;
     unsigned fatbin = 0, frame = 0;
+    double native_gpu_ms = -1; // PXVK_CAPTURE_TIME, the tracer's best native run
     std::uint32_t grid[3] = {1, 1, 1}, block[3] = {1, 1, 1}, shared = 0;
     std::vector<std::uint8_t> params;
     std::map<std::string, std::pair<std::uint32_t, std::uint32_t>> globals; // name -> base,size
@@ -238,6 +239,7 @@ Capture read_meta(const fs::path &path)
         } else if (key == "kernel") s >> c.kernel;
         else if (key == "fatbin") s >> c.fatbin;
         else if (key == "frame") s >> c.frame;
+        else if (key == "native_gpu_ms") s >> c.native_gpu_ms;
         else if (key == "grid") s >> c.grid[0] >> c.grid[1] >> c.grid[2];
         else if (key == "block") s >> c.block[0] >> c.block[1] >> c.block[2];
         else if (key == "shared") s >> c.shared;
@@ -966,7 +968,10 @@ int main(int argc, char **argv)
                 for (double t : device.last_dispatch_times()) best = std::min(best, t);
             }
             char text[64];
-            std::snprintf(text, sizeof(text), " gpu=%.3fms", best);
+            if (c.native_gpu_ms >= 0)
+                std::snprintf(text, sizeof(text), " gpu=%.4fms native=%.4fms", best, c.native_gpu_ms);
+            else
+                std::snprintf(text, sizeof(text), " gpu=%.4fms", best);
             timing = text;
         }
         std::string varies;

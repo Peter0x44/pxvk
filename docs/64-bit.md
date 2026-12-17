@@ -280,6 +280,57 @@ the paper debris on and the smoke and rain options off, started with the
   and 119.0 (84 at least) natively, without the tracer. No run went above
   about 120, so something limits it and this does not show which is faster:
   V-sync was on.
+- Uncapped, on December 15, 2026: V-sync off in both settings files,
+  `MaxFPS=1000` in `BmSystemSettings.ini` (the menu stops at 90),
+  1280×800 in a window, paper debris on, the other effects off, the RTX 5070
+  plugged in. Native and pxvk alternated, without the tracer:
+
+  | Run | average | minimum | maximum | average at about 25 s |
+  |---|---|---|---|---|
+  | native 1 | 250 | 163 | 330 | 308 |
+  | pxvk 1 | 241 | 159 | 318 | 283 |
+  | native 2 | 245 | 159 | 328 | 295 |
+  | pxvk 2 | 239 | 160 | 322 | 284 |
+
+  pxvk is about 3% slower over the whole benchmark, and about 6% (0.2 ms a
+  frame) at the start, while the paper moves; the minimums are the same. In
+  that stretch pxvk's log shows the game waiting for the GPU about 1 s in
+  every 5, in about 1.5 syncs a frame. Each sync pays the delay of about
+  0.35 ms between `vkQueueSubmit` and the GPU starting, measured with
+  FluidMark, so that delay is the likely cost. After FleX's launches stop,
+  the game still copies about 2 MB each way per frame (`up=` and `down=` in
+  the stats lines).
+- Each kernel's own GPU time, on December 15, 2026, on the RTX 5070 Laptop:
+  native from the tracer's `PXVK_CAPTURE_TIME=5` ([`testing.md`](testing.md))
+  in the running benchmark, pxvk from `pxvk-replay --time` on the same
+  captures, the best of 10 runs in a process per capture and 100 in one process
+  for all. Per kernel, the average of its captures:
+
+  | | captures | native | pxvk | ratio |
+  |---|---|---|---|---|
+  | paper debris, all 22 kernels | 132 | 1,140 µs | 1,091 µs | 0.96 |
+  | `CollideConvexes` | 6 | 20.6 µs | 34.3 µs | 1.66 |
+  | `CollideParticles` | 6 | 21.6 µs | 22.9 µs | 1.06 |
+  | the 20 others | 120 | 4–12 µs each | 0.63–1.05 of native | |
+  | smoke, all 64 kernels | 239 | 2,460 µs | 2,705 µs | 1.10 |
+  | 17 grid kernels | 68 | 10–48 µs each | 1.25–1.67 of native | |
+  | the 47 others | 171 | | 0.52–1.14 of native | |
+
+  So the debris kernels are as fast as native, and the smoke kernels 10%
+  slower. Short kernels are faster on pxvk. `CollideConvexes` is the one slow
+  debris kernel. The slow smoke kernels are TurbulenceFS's on the finest grid,
+  which read 13 to 26 texels a thread: pxvk loads them from CUDA arrays kept
+  as plain rows in the heap, where native reads through the texture units and
+  their cache from a tiled layout, in which neighbours in all three directions
+  sit close together. The same kernels on the coarser grids are as fast as native.
+  13 of the 239 smoke captures differ from native. 11 are of the kinds
+  above: the two racy kernels, and copies from pinned host memory. One is
+  `CreateParticleShapesIncremental_MultiStage_3` with two 8-byte entries in
+  the other order. The last is a
+  `TurbulenceFS_dynamicGridCollisionFastKernel` launch with 202 of 417,792
+  words wrong. That kernel lists the collision shapes over each block with a
+  shared atomic counter and applies them in list order, so the result likely
+  depends on thread order. This has not been checked with native reruns.
 - With pxvk on the Intel iGPU instead (`PXVK_DEVICE=intel`), the same benchmark
   ran without errors, with the same kernels, 335,635 launches and 119.6 fps.
   While the paper moved, the game waited about 4 ms per frame for the GPU,

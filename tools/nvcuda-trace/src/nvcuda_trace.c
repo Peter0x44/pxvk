@@ -30,6 +30,12 @@
 #include "launch_params.h"
 #include "capture.h"
 
+#if defined(_WIN64)
+#define PXVK_SPIN_ADDRESS_SIZE "64"
+#else
+#define PXVK_SPIN_ADDRESS_SIZE "32"
+#endif
+
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1137,6 +1143,67 @@ static int repeat_launch(void *context)
                           l->shared_bytes, l->stream, l->parameters, l->extra);
 }
 
+/* A kernel that spins on %globaltimer for the given nanoseconds, loaded once
+ * per context: it keeps the GPU busy while the host records an event and
+ * launches, so that the event pair times only the launch. */
+static CUfunction spin_function(void)
+{
+    static const char ptx[] =
+        ".version 6.0\n.target sm_50\n.address_size " PXVK_SPIN_ADDRESS_SIZE "\n"
+        ".visible .entry pxvk_spin(.param .u64 ns)\n{\n"
+        "  .reg .u64 %t<3>;\n  .reg .pred %p;\n"
+        "  ld.param.u64 %t0, [ns];\n  mov.u64 %t1, %globaltimer;\n  add.u64 %t0, %t0, %t1;\n"
+        "WAIT:\n  mov.u64 %t2, %globaltimer;\n  setp.lt.u64 %p, %t2, %t0;\n  @%p bra WAIT;\n  ret;\n}\n";
+    typedef CUresult(CUDAAPI *current_fn)(CUcontext *);
+    typedef CUresult(CUDAAPI *load_fn)(CUmodule *, const void *);
+    typedef CUresult(CUDAAPI *get_fn)(CUfunction *, CUmodule, const char *);
+    static CUcontext contexts[8];
+    static CUfunction functions[8];
+    static unsigned int next;
+    CUcontext context = NULL;
+    CUmodule module;
+    CUfunction function;
+    if (((current_fn)resolve_symbol("cuCtxGetCurrent"))(&context) != CUDA_SUCCESS || context == NULL) return NULL;
+    for (unsigned int i = 0; i < 8; ++i)
+        if (contexts[i] == context) return functions[i];
+    if (((load_fn)resolve_symbol("cuModuleLoadData"))(&module, ptx) != CUDA_SUCCESS ||
+        ((get_fn)resolve_symbol("cuModuleGetFunction"))(&function, module, "pxvk_spin") != CUDA_SUCCESS)
+        return NULL;
+    contexts[next % 8] = context;
+    functions[next % 8] = function;
+    ++next;
+    return function;
+}
+
+static int timed_repeat_launch(void *context, float *ms)
+{
+    typedef CUresult(CUDAAPI *create_fn)(CUevent *, unsigned int);
+    typedef CUresult(CUDAAPI *record_fn)(CUevent, CUstream);
+    typedef CUresult(CUDAAPI *event_fn)(CUevent);
+    typedef CUresult(CUDAAPI *elapsed_fn)(float *, CUevent, CUevent);
+    const kernel_launch *l = context;
+    create_fn create = (create_fn)resolve_symbol("cuEventCreate");
+    record_fn record = (record_fn)resolve_symbol("cuEventRecord");
+    event_fn destroy = (event_fn)resolve_symbol("cuEventDestroy_v2");
+    CUfunction spin = spin_function();
+    unsigned long long nanoseconds = 200000;
+    void *spin_parameters[] = {&nanoseconds};
+    CUevent events[2] = {NULL, NULL};
+    int status = 1;
+    if (spin == NULL || create(&events[0], 0) != CUDA_SUCCESS || create(&events[1], 0) != CUDA_SUCCESS) goto done;
+    if (l->launch(spin, 1, 1, 1, 1, 1, 1, 0, l->stream, spin_parameters, NULL) != CUDA_SUCCESS ||
+        record(events[0], l->stream) != CUDA_SUCCESS || repeat_launch(context) != 0 ||
+        record(events[1], l->stream) != CUDA_SUCCESS ||
+        ((event_fn)resolve_symbol("cuEventSynchronize"))(events[1]) != CUDA_SUCCESS ||
+        ((elapsed_fn)resolve_symbol("cuEventElapsedTime"))(ms, events[0], events[1]) != CUDA_SUCCESS)
+        goto done;
+    status = 0;
+done:
+    if (events[0] != NULL) destroy(events[0]);
+    if (events[1] != NULL) destroy(events[1]);
+    return status;
+}
+
 PXVK_EXPORT CUresult CUDAAPI cuLaunchKernel(
     CUfunction function,
     unsigned int grid_x,
@@ -1218,7 +1285,7 @@ PXVK_EXPORT CUresult CUDAAPI cuLaunchKernel(
         {
             kernel_launch again = {real_function, function, {grid_x, grid_y, grid_z}, {block_x, block_y, block_z},
                                    shared_memory_bytes, stream, kernel_parameters, extra};
-            capture_launch_end(capture_token, repeat_launch, &again);
+            capture_launch_end(capture_token, repeat_launch, timed_repeat_launch, &again);
         }
         free(parameter_copy);
         InterlockedIncrement(&g_launch_calls);

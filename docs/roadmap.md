@@ -142,6 +142,18 @@ the cost; combining equal addresses within a subgroup before the atomic
 might help. Worth measuring once a 2.8.4 cloth game shows how many such
 launches a frame has.
 
+In Arkham Knight on the RTX 5070 Laptop (`64-bit.md`), the paper debris
+kernels together run as fast as native, and the smoke kernels 10% slower.
+FleX's `CollideConvexes` takes 1.66 times native's time. TurbulenceFS's
+kernels on its finest grid take 1.25 to 1.67 times: they read 13 to 26
+texels a thread, from CUDA arrays kept as plain rows in the heap, where
+native reads through the texture units from a tiled layout. Arrays as Vulkan
+images read with `OpImageFetch`, or a tiled layout in the heap, might close
+part of that. One launch of
+each smoke kernel takes about 710 µs on pxvk against 658 µs natively, so the
+gap is about 50 µs a step, less than the 0.35 ms submit delay paid at each
+sync (`64-bit.md`).
+
 ### 8. NVAPI coverage
 
 `pxvk-nvapi.dll` implements the eight NVAPI interfaces that ZLUDA implements.

@@ -10,6 +10,9 @@ typedef int (*capture_dtoh_fn)(void *destination, uint64_t source, size_t bytes)
 
 typedef int (*capture_htod_fn)(uint64_t destination, const void *source, size_t bytes);
 typedef int (*capture_relaunch_fn)(void *context);
+/* Repeats the launch with the GPU kept busy before it, so that *ms is the
+ * kernel's own GPU time; for PXVK_CAPTURE_TIME. */
+typedef int (*capture_timed_relaunch_fn)(void *context, float *ms);
 
 /* A CUDA array as cuArray3DGetDescriptor gives it: height is 0 for 1D arrays,
  * depth for 1D and 2D ones. */
@@ -47,5 +50,7 @@ void capture_note_surfobj_destroy(uint64_t object);
 unsigned int capture_launch_begin(void *function, const unsigned int grid[3],
                                   const unsigned int block[3], unsigned int shared_bytes,
                                   const void *params, size_t param_bytes);
-/* relaunch repeats the launch, for PXVK_CAPTURE_RERUNS. */
-void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, void *context);
+/* relaunch repeats the launch, for PXVK_CAPTURE_RERUNS; timed_relaunch, for
+ * PXVK_CAPTURE_TIME. */
+void capture_launch_end(unsigned int token, capture_relaunch_fn relaunch, capture_timed_relaunch_fn timed_relaunch,
+                        void *context);
